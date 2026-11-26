@@ -631,6 +631,8 @@ class TrainConfig:
     init_from: str | None = None  # start a NEW run from another run's best driver (e.g. "short")
     # Harder practice (all off by default, so older runs resume exactly as they were trained):
     power_share: float = 0.0  # random mode: share of new circuits that are Monza-like "power:<seed>" ones
+    mixed_share: float = 0.0  # ... varied "mixed:<seed>" ones (corner complexes, spirals, esses, hills)
+    street_share: float = 0.0  # ... street-style "street:<seed>" ones (walls close by)
     fast_corner_share: float = 0.0  # share of random starts at top speed into a corner after a long straight
     fast_corner_speed: tuple = (60.0, 88.0)  # m/s start speeds for those runs (~215-315 km/h)
     fast_corner_approach: tuple = (150.0, 450.0)  # m before the corner entry that those runs start
@@ -851,7 +853,11 @@ def practice_runs(cfg: TrainConfig, rng, gen: int) -> list:
         names = list(cfg.practice_tracks)
         for _ in range(max(cfg.tracks_per_gen - len(names), 1)):
             seed = int(rng.integers(1000, 2**31))
-            kind = "power" if cfg.power_share and rng.random() < cfg.power_share else "random"
+            shares = cfg.power_share + cfg.mixed_share + cfg.street_share
+            u = rng.random() if shares else 1.0  # (no draw without shares: older runs' circuits unchanged)
+            kind = ("power" if u < cfg.power_share else
+                    "mixed" if u < cfg.power_share + cfg.mixed_share else
+                    "street" if u < cfg.power_share + cfg.mixed_share + cfg.street_share else "random")
             names.append(f"{kind}:{seed}")
         # with fixed practice circuits the run from the line takes turns between all of them
         line_track = names[gen % len(names)] if cfg.practice_tracks else names[0]
@@ -1200,6 +1206,12 @@ def main(argv=None):
     t.add_argument("--power-share", type=float, default=0.0,
                    help="with --track random: share of new circuits that are Monza-like power:<seed> ones; "
                         "also adds power:0 and power:1 to the held-out circuits")
+    t.add_argument("--mixed-share", type=float, default=0.0,
+                   help="with --track random: share of new circuits that are varied mixed:<seed> ones (corner "
+                        "complexes, spirals, esses, hills); also adds mixed:0 and mixed:1 to the held-out circuits")
+    t.add_argument("--street-share", type=float, default=0.0,
+                   help="with --track random: share of new circuits that are street:<seed> ones (walls close by); "
+                        "also adds street:0 to the held-out circuits")
     t.add_argument("--fast-corner-share", type=float, default=0.0,
                    help="share of random starts flat out into a corner at the end of a long straight")
     t.add_argument("--steer-penalty", type=float, default=0.0,
@@ -1265,15 +1277,19 @@ def main(argv=None):
             ap.error("the f1:<key> circuits (2026 calendar) are a held-out test set and are never trained on")
         for n in (*tracks, *practice):
             if n not in TRACKS or n == "random":
-                ap.error(f"unknown track {n!r} (short, test, hill, monza, random:<seed> or power:<seed>)")
+                ap.error(f"unknown track {n!r} (short, test, hill, monza, random:<seed>, power:<seed>, mixed:<seed>, street:<seed>)")
         named = tracks or (a.track,)
         longest = 0.0 if a.track == "random" else max(default_max_time(n, a.laps) for n in named)
         ep = EpisodeConfig(track=a.track, laps=a.laps, max_time=a.max_time or longest,
                            realistic=not a.legacy_car, car=a.car)
-        validation = TrainConfig.validation + (("power:0", "power:1") if a.power_share > 0 else ())
+        validation = TrainConfig.validation + (("power:0", "power:1") if a.power_share > 0 else ()) \
+            + (("mixed:0", "mixed:1") if a.mixed_share > 0 else ()) + (("street:0",) if a.street_share > 0 else ())
+        if a.power_share + a.mixed_share + a.street_share > 1.0:
+            ap.error("--power-share + --mixed-share + --street-share must not exceed 1")
         cfg = TrainConfig(track=tracks[0] if tracks else a.track, tracks=tracks, population=a.population, seed=a.seed,
                           laps=a.laps, starts=a.starts, test_track=a.test_track, episode=ep, name=a.name,
-                          power_share=a.power_share, fast_corner_share=a.fast_corner_share,
+                          power_share=a.power_share, mixed_share=a.mixed_share, street_share=a.street_share,
+                          fast_corner_share=a.fast_corner_share,
                           steer_penalty=a.steer_penalty, tracks_per_gen=a.tracks_per_gen,
                           test_laps=a.test_laps, test_every=a.test_every, validation=validation,
                           select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus,

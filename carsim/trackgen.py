@@ -221,3 +221,327 @@ def track_stats(tr: Track) -> dict:
             "width_min_m": float((tr.width_left + tr.width_right).min()),
             "direction": "anticlockwise" if np.sum(tr.curvature) > 0 else "clockwise",
             "elevation_range_m": float(tr.z.max() - tr.z.min())}
+
+
+# ---- varied circuits: real kinds of corners and terrain -------------------------------------------
+# The random circuits above are polygons with one constant-radius arc per corner, flat. Real circuits have
+# corner *complexes*: hairpins at the end of long straights, double apexes, corners that tighten or open
+# up, long sweepers, fast kinks, flowing esses; corners entered on a spiral (curvature builds up, it does
+# not jump); and terrain: hills, crests on the straights, compressions at the bottom of a drop, corners
+# on a slope. `mixed_track` draws such circuits (kinds of corners as on F1 circuits, never their layouts:
+# the F1 calendar stays a clean test); `street_track` a narrower version between walls (carsim.runoff).
+
+
+@dataclasses.dataclass
+class MixedConfig:
+    length: tuple = (3500.0, 7000.0)  # m
+    corners: tuple = (9, 18)  # corner points of the polygon
+    width: tuple = (11.0, 16.0)
+    width_variation: float = 1.0
+    min_half_width: float = 4.0
+    dent: float = 0.45
+    deep_dent: float = 0.3  # deep dents make the sharp turns: hairpins
+    stretch: tuple = (1.0, 2.8)  # length / width of the layout
+    r_min: float = 9.0  # m: a hairpin (Monaco's Grand Hotel, Yas Marina's hairpin are ~10 m)
+    hairpin_r: tuple = (9.0, 16.0)  # m, turns over 110 degrees (real hairpins: R ~10-15 m)
+    medium_r: tuple = (18.0, 120.0)  # m, 50-110 degrees
+    fast_r: tuple = (80.0, 450.0)  # m, under 50 degrees: kinks and sweepers
+    spiral: tuple = (0.15, 0.45)  # spiral entry/exit length as a share of the corner's arc length
+    esses: float = 0.55  # chance that a straight over esses_min_straight gets flowing esses
+    esses_min_straight: float = 300.0
+    esses_r: tuple = (50.0, 260.0)  # m
+    esses_angle: tuple = (8.0, 30.0)  # deg
+    chicane: float = 0.25  # chance of a slow chicane on a long straight (as random_track)
+    chicane_radius: tuple = (10.0, 35.0)
+    chicane_angle: tuple = (25.0, 60.0)
+    chicane_min_straight: float = 350.0
+    runoff: float = 10.0
+    elevation: tuple = (5.0, 80.0)  # m peak to peak, drawn log-uniformly (Monza ~13 m, Spa ~100 m)
+    max_grade: float = 0.12  # steepest slope (Spa's Raidillon is ~18 %, most circuits under 10 %)
+    crest: float = 0.5  # chance per long straight of a crest
+    compression: float = 0.35  # chance per corner of a dip just before it
+    kerb_width: float = 1.5
+
+
+STREET = MixedConfig(length=(3000.0, 6200.0), corners=(10, 20), width=(9.5, 12.5), min_half_width=3.6,
+                     dent=0.55, deep_dent=0.25, hairpin_r=(9.0, 16.0), medium_r=(10.0, 45.0),
+                     fast_r=(60.0, 300.0), esses=0.2, chicane=0.35, chicane_radius=(9.0, 20.0),
+                     elevation=(2.0, 30.0), runoff=6.0)
+
+
+def _walk(segs, ds=1.0):
+    """End point (x, y) and heading (rad) of a segment list from (0, 0) heading 0, integrated like
+    Track.from_segments (so lengths computed from it close the lap exactly)."""
+    x = y = h = 0.0
+    for seg in segs:
+        k0 = k1 = 0.0
+        if seg[0] == "straight":
+            n = max(int(round(seg[1] / ds)), 1); step = seg[1] / n
+        elif seg[0] == "clothoid":
+            n = max(int(round(seg[1] / ds)), 1); step, k0, k1 = seg[1] / n, seg[2], seg[3]
+        else:
+            ln = seg[1] * abs(math.radians(seg[2]))
+            n = max(int(round(ln / ds)), 1); step = ln / n
+            k0 = k1 = math.copysign(1.0 / seg[1], seg[2])
+        for j in range(n):
+            k = k0 + (k1 - k0) * (j + 0.5) / n
+            hm = h + k * step / 2
+            x += step * math.cos(hm); y += step * math.sin(hm); h += k * step
+    return x, y, h
+
+
+K_RATE = 0.006  # 1/m per m: the fastest curvature builds up (a 9 m hairpin over ~18 m of spiral)
+
+
+def _bend(r, turn, spiral):
+    """One bend: spiral in, arc of radius r, spiral out; total turn `turn` (rad, signed). The spirals are
+    `spiral` of the arc's length, but never build curvature faster than K_RATE; a bend too short in angle
+    for its spirals gets a wider radius (two spirals and no arc, at worst)."""
+    k = 1.0 / r
+    sp = max(spiral * abs(turn) * r, k / K_RATE)  # each spiral turns k*sp/2: the arc keeps the rest
+    if k * sp > 0.95 * abs(turn):
+        k = math.sqrt(0.95 * abs(turn) * K_RATE)  # spirals at the rate limit take 95 % of the turn
+        sp = k / K_RATE
+    a = abs(turn) - k * sp
+    k = math.copysign(k, turn)
+    out = [("clothoid", sp, 0.0, k)]
+    if a > 1e-4:
+        out.append(("arc", 1.0 / abs(k), math.degrees(math.copysign(a, turn))))
+    out.append(("clothoid", sp, k, 0.0))
+    return out
+
+
+def _chicane_smooth(rng, cfg, straight: float):
+    """random_track's chicane shapes ("bump" and "s-s"), built from spiral bends (no curvature jumps).
+    Symmetric, so the car leaves on the straight's line and heading."""
+    r = rng.uniform(*cfg.chicane_radius)
+    a = math.radians(rng.uniform(*cfg.chicane_angle))
+    sign = 1.0 if rng.random() < 0.5 else -1.0
+    sp = 0.3
+    if rng.random() < 0.5:
+        shape = _bend(r, sign * a, sp) + _bend(r, -2 * sign * a, sp) + _bend(r, sign * a, sp)
+    else:
+        shape = (_bend(r, sign * a, sp) + _bend(r, -sign * a, sp) + [("straight", rng.uniform(0.0, 60.0))] +
+                 _bend(r, -sign * a, sp) + _bend(r, sign * a, sp))
+    along = _walk(shape)[0]
+    rest = straight - along
+    if rest < 150.0:
+        return [("straight", straight)]
+    pre = rest * rng.uniform(0.3, 0.8)
+    return [("straight", pre)] + shape + [("straight", rest - pre)]
+
+
+SHRINK_MIN = 0.85  # a corner complex may be shrunk to this share to fit between its straights
+
+
+def _peak_curvature(segs):
+    return max([abs(1.0 / g[1]) for g in segs if g[0] == "arc"] +
+               [max(abs(g[2]), abs(g[3])) for g in segs if g[0] == "clothoid"] or [0.0])
+
+
+def _complex(rng, cfg, turn):
+    """A corner complex turning `turn` (rad, signed): (segments, kind)."""
+    a = abs(turn)
+    lg = lambda lo, hi: math.exp(rng.uniform(math.log(lo), math.log(hi)))  # noqa: E731
+    sp = rng.uniform(*cfg.spiral)
+    if a > math.radians(110):
+        u = rng.random()
+        if u < 0.65:
+            return _bend(lg(*cfg.hairpin_r), turn, sp), "hairpin"
+        # tightening into the hairpin (a fast entry that closes up), or opening out of it
+        r2 = lg(*cfg.hairpin_r)
+        r1 = min(r2 * rng.uniform(2.0, 4.0), cfg.medium_r[1])
+        f = rng.uniform(0.3, 0.5)
+        if u < 0.85:
+            return _bend(r1, turn * f, sp) + _bend(r2, turn * (1 - f), sp), "tightening"
+        return _bend(r2, turn * (1 - f), sp) + _bend(r1, turn * f, sp), "opening"
+    if a > math.radians(50):
+        u = rng.random()
+        r = lg(*cfg.medium_r)
+        if u < 0.25:
+            return _bend(r, turn, sp), "medium"
+        if u < 0.4:  # S: a flick the other way first, then the corner (Maggotts-Becketts, Suzuka's esses)
+            x = math.copysign(math.radians(rng.uniform(15, 40)), turn)
+            return (_bend(lg(*cfg.fast_r) / 2, -x, sp) + [("straight", rng.uniform(0, 25))] +
+                    _bend(r, turn + x, sp)), "esses"
+        if u < 0.65:  # double apex: two bends, a short run between
+            f = rng.uniform(0.35, 0.65)
+            return (_bend(r, turn * f, sp) + [("straight", rng.uniform(15, 70))] +
+                    _bend(r * rng.uniform(0.7, 1.4), turn * (1 - f), sp)), "double apex"
+        r2 = max(r * rng.uniform(0.35, 0.7), cfg.r_min)
+        f = rng.uniform(0.3, 0.6)
+        if u < 0.85:
+            return _bend(r, turn * f, sp) + _bend(r2, turn * (1 - f), sp), "tightening"
+        return _bend(r2, turn * (1 - f), sp) + _bend(r, turn * f, sp), "opening"
+    if rng.random() < 0.35:  # a fast S: the bend, then a flick back the other way
+        x = math.copysign(math.radians(rng.uniform(8, 25)), turn)
+        return (_bend(lg(*cfg.fast_r), turn + x, max(sp, 0.3)) + [("straight", rng.uniform(0, 30))] +
+                _bend(lg(*cfg.fast_r), -x, max(sp, 0.3))), "esses"
+    return _bend(lg(*cfg.fast_r), turn, max(sp, 0.3)), ("sweeper" if a > math.radians(20) else "kink")
+
+
+def _esses(rng, cfg, straight):
+    """Flowing esses in a straight: bumps (+a, -2a, +a) of alternating side; net zero turn and offset."""
+    r = math.exp(rng.uniform(math.log(cfg.esses_r[0]), math.log(cfg.esses_r[1])))
+    a = rng.uniform(*cfg.esses_angle)
+    n = int(rng.integers(1, 3))
+    side = 1.0 if rng.random() < 0.5 else -1.0
+    shape = []
+    a = math.radians(a)
+    for i in range(n):
+        sgn = side * (1 if i % 2 == 0 else -1)
+        shape += _bend(r, sgn * a, 0.4) + _bend(r, -2 * sgn * a, 0.4) + _bend(r, sgn * a, 0.4)
+    along = _walk(shape)[0]
+    rest = straight - along
+    if rest < 120.0:
+        return [("straight", straight)]
+    pre = rest * rng.uniform(0.2, 0.8)
+    return [("straight", pre)] + shape + [("straight", rest - pre)]
+
+
+def _mixed_segments(rng, cfg):
+    """One attempt: (segments, corner kinds) that close, or None."""
+    n = int(rng.integers(cfg.corners[0], cfg.corners[1] + 1))
+    ang = np.sort((np.arange(n) + rng.uniform(-0.35, 0.35, n)) * 2 * math.pi / n)
+    rad = rng.uniform(1.0 - cfg.dent, 1.0, n)
+    deep = rng.random(n) < cfg.deep_dent
+    rad[deep] = rng.uniform(0.15, 0.5, deep.sum())
+    pts = np.c_[rad * np.cos(ang), rad * np.sin(ang)]
+    # real circuits are long rather than round (Suzuka, Spa, Monza: 2-3 times as long as wide): stretch along
+    # a random direction (a star-shaped polygon stays star-shaped, so it still never crosses itself)
+    stretch = rng.uniform(*cfg.stretch)
+    th = rng.uniform(0, math.pi)
+    rot = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+    pts = (pts @ rot) * [stretch, 1.0] @ rot.T
+    target = rng.uniform(*cfg.length)
+    edges = np.roll(pts, -1, axis=0) - pts
+    pts *= 1.04 * target / np.hypot(edges[:, 0], edges[:, 1]).sum()
+    edges = np.roll(pts, -1, axis=0) - pts
+    lens = np.hypot(edges[:, 0], edges[:, 1])
+    dirs = edges / lens[:, None]
+    t_in, t_out, cx, kinds = np.zeros(n), np.zeros(n), [None] * n, [None] * n
+    for k in range(n):
+        turn = _turn_angle(dirs[k - 1], dirs[k])
+        if abs(turn) < math.radians(2):
+            continue
+        # the complex starts on the incoming edge t_in before the corner point and ends on the outgoing
+        # edge t_out after it: D = t_in * d_in + t_out * d_out (in the incoming edge's frame). A complex too
+        # big for its straights is drawn again (smaller radii come up); a little too big is shrunk a bit.
+        c, s_ = math.cos(turn), math.sin(turn)
+        room_in, room_out = 0.5 * lens[k - 1], 0.5 * lens[k]
+        for _ in range(12):
+            segs, kind = _complex(rng, cfg, turn)
+            ex, ey, _h = _walk(segs)
+            ti, to = ex - ey * c / s_, ey / s_
+            if ti <= 0 or to <= 0:
+                continue
+            scale = min(1.0, room_in / ti, room_out / to)
+            if scale < SHRINK_MIN:
+                continue
+            if scale < 1.0:  # radii and runs scaled: the spirals build curvature up to 1/SHRINK_MIN^2 faster
+                segs = [(g[0], g[1] * scale) if g[0] == "straight" else
+                        (g[0], g[1] * scale, g[2]) if g[0] == "arc" else
+                        (g[0], g[1] * scale, g[2] / scale, g[3] / scale) for g in segs]
+                ex, ey, _h = _walk(segs)
+                ti, to = ex - ey * c / s_, ey / s_
+            if _peak_curvature(segs) > 1 / cfg.r_min + 1e-9:
+                continue
+            break
+        else:
+            return None
+        t_in[k], t_out[k], cx[k], kinds[k] = ti, to, segs, kind
+    out = []
+    for k in range(n):
+        if cx[k] is not None:
+            out += cx[k]
+        straight = lens[k] - t_out[k] - t_in[(k + 1) % n]
+        if straight < 0.5:
+            if straight < -0.5:
+                return None
+            continue
+        u = rng.random()
+        if straight > cfg.chicane_min_straight and u < cfg.chicane:
+            out += _chicane_smooth(rng, cfg, straight)
+        elif straight > cfg.esses_min_straight and u < cfg.chicane + cfg.esses:
+            out += _esses(rng, cfg, straight)
+        else:
+            out.append(("straight", float(straight)))
+    return out, [k for k in kinds if k]
+
+
+def _terrain(rng, cfg, tr):
+    """Height along the lap (m): long hills, crests on the straights, dips before corners, then limited
+    to cfg.max_grade. Closed (the same height after a lap)."""
+    n, L = len(tr.s), tr.length
+    span = math.exp(rng.uniform(math.log(cfg.elevation[0]), math.log(cfg.elevation[1])))
+    z = _smooth_periodic(rng, n, span, modes=(1, 2, 3, 4, 6, 9))  # long hills and shorter rises
+    k = np.abs(tr.curvature)
+    straight = k < 1 / 600
+    d = lambda c: np.abs(((tr.s - c + L / 2) % L) - L / 2)  # noqa: E731  distance along the lap
+    # crests: a hump in the middle of some long straights (the car goes light over the top)
+    i = 0
+    while i < n:
+        if straight[i]:
+            j = i
+            while j < n and straight[j]:
+                j += 1
+            if (j - i) * L / n > 250 and rng.random() < cfg.crest:
+                c = tr.s[(i + j) // 2]
+                w = rng.uniform(40, 110)
+                z += rng.uniform(1.5, 5.0) * np.exp(-0.5 * (d(c) / w) ** 2)
+            i = j
+        else:
+            i += 1
+    # compressions: a dip just before a corner (the car is pressed into the track on the way in)
+    entries = np.flatnonzero((k[1:] > 1 / 150) & (k[:-1] <= 1 / 150))
+    for e in entries:
+        if rng.random() < cfg.compression:
+            c = tr.s[e] - rng.uniform(20, 80)
+            z -= rng.uniform(1.0, 4.0) * np.exp(-0.5 * (d(c) / rng.uniform(30, 70)) ** 2)
+    # limit the steepest slope by flattening the whole profile (keeps its shape)
+    g = np.abs(np.gradient(z, tr.s)).max()
+    if g > cfg.max_grade:
+        z *= cfg.max_grade / g
+    return z - z[0]
+
+
+def _varied(seed, cfg, name, street):
+    rng = np.random.default_rng(seed)
+    for _ in range(800):
+        got = _mixed_segments(rng, cfg)
+        if got is None:
+            continue
+        segs, kinds = got
+        if rng.random() < 0.5:  # clockwise
+            segs = [(g[0], g[1], -g[2]) if g[0] == "arc" else
+                    (g[0], g[1], -g[2], -g[3]) if g[0] == "clothoid" else g for g in segs]
+        segs = _start_on_main_straight(segs)
+        try:
+            tr = Track.from_segments(name, segs, width=12.0)
+        except ValueError:
+            continue
+        if np.abs(tr.curvature).max() > 1 / cfg.r_min + 1e-6:
+            continue
+        n = len(tr.s)
+        w = rng.uniform(*cfg.width)
+        wl = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
+        wr = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
+        tr = dataclasses.replace(tr, width_left=wl, width_right=wr, kerb_width=cfg.kerb_width,
+                                 grade=None, vert_curv=None)
+        if not _clear_of_itself(tr, cfg.runoff):
+            continue
+        z = _terrain(rng, cfg, tr)
+        tr = tr.with_elevation(lambda s, z=z, t=tr: float(np.interp(s, t.s, z, period=t.length)))
+        tr.corner_kinds = kinds
+        return tr
+    raise RuntimeError(f"no valid circuit for seed {seed}")
+
+
+def mixed_track(seed: int) -> Track:
+    """A varied circuit (MixedConfig): corner complexes, spirals, esses, hills; the same for the same seed."""
+    return _varied(seed, MixedConfig(), f"Mixed {seed}", street=False)
+
+
+def street_track(seed: int) -> Track:
+    """A street-style varied circuit (STREET): narrower, slower corners; walls close by (carsim.runoff)."""
+    return _varied(seed, STREET, f"Street {seed}", street=True)

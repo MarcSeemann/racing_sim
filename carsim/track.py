@@ -170,19 +170,27 @@ class Track:
 
     @classmethod
     def from_segments(cls, name: str, segments, ds: float = 1.0, width: float = 12.0):
-        """segments: ("straight", length) or ("arc", radius, angle_deg) — angle > 0 turns left."""
+        """segments: ("straight", length), ("arc", radius, angle_deg) — angle > 0 turns left — or
+        ("clothoid", length, k0, k1): a spiral whose curvature (1/m, > 0 left) changes linearly from k0
+        to k1, the way real corners are entered and left (no jump in curvature)."""
         xs, ys, hs, ks = [0.0], [0.0], [0.0], [0.0]
         x = y = h = 0.0
         for seg in segments:
+            k0 = k1 = 0.0
             if seg[0] == "straight":
-                n, k = max(int(round(seg[1] / ds)), 1), 0.0
+                n = max(int(round(seg[1] / ds)), 1)
                 step = seg[1] / n
+            elif seg[0] == "clothoid":
+                n = max(int(round(seg[1] / ds)), 1)
+                step, k0, k1 = seg[1] / n, float(seg[2]), float(seg[3])
             else:
                 radius, ang = seg[1], math.radians(seg[2])
                 length = radius * abs(ang)
                 n = max(int(round(length / ds)), 1)
-                step, k = length / n, math.copysign(1.0 / radius, ang)
-            for _ in range(n):
+                step = length / n
+                k0 = k1 = math.copysign(1.0 / radius, ang)
+            for j in range(n):
+                k = k0 + (k1 - k0) * (j + 0.5) / n
                 h_mid = h + k * step / 2
                 x += step * math.cos(h_mid)
                 y += step * math.sin(h_mid)

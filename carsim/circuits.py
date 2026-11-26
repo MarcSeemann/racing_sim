@@ -19,7 +19,7 @@ from scipy.interpolate import CubicSpline
 
 from .track import Track, hill_circuit, short_circuit
 from .track import test_circuit as long_circuit
-from .trackgen import power_track, random_track
+from .trackgen import mixed_track, power_track, random_track, street_track
 
 DATA = Path(__file__).parent / "data" / "tracks"
 
@@ -118,6 +118,10 @@ def _get_track(name: str) -> Track:
         return f1_calendar.load(name[3:])
     if name.startswith("power:"):
         return power_track(int(name.partition(":")[2]))
+    if name.startswith("mixed:"):
+        return mixed_track(int(name.partition(":")[2]))
+    if name.startswith("street:"):
+        return street_track(int(name.partition(":")[2]))
     if name.startswith("random"):
         _, _, seed = name.partition(":")
         return random_track(int(seed or 0))
@@ -135,14 +139,15 @@ def track_arg(value: str) -> str:
         _, _, seed = value.partition(":")
         if seed == "" or seed.isdigit():
             return value
-    if value.startswith("power:") and value.partition(":")[2].isdigit():
-        return value
+    for kind in ("power:", "mixed:", "street:"):
+        if value.startswith(kind) and value.partition(":")[2].isdigit():
+            return value
     if value.startswith("f1:"):
         from .f1_calendar import BY_KEY
         if value[3:] in BY_KEY:
             return value
     raise argparse.ArgumentTypeError(f"unknown track {value!r}: choose from {', '.join(NAMED)}, random:<seed>, "
-                                     "power:<seed> or f1:<key> (python -m carsim.f1_calendar list)")
+                                     "power:<seed>, mixed:<seed>, street:<seed> or f1:<key> (python -m carsim.f1_calendar list)")
 
 
 class _Registry(dict):
