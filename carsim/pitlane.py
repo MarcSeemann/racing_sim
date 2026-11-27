@@ -23,12 +23,13 @@ from pathlib import Path
 import numpy as np
 
 DATA = Path(__file__).resolve().parent / "data" / "tracks" / "pitlane"
-SPEED_LIMIT_KMH = 80.0  # FIA default; per-circuit limits (some street circuits use 60) to be set before races
-WIDTH_M = 12.0  # fast lane + working lane in front of the garages, nominal
-ESTIMATE_OFFSET_M = 15.0
+# [RULE] 80 km/h unless the race director lowers it (FIA 2025 F1 Sporting Regulations Art. 34.7: https://www.fia.com/system/files/documents/fia_2025_formula_1_sporting_regulations_-_issue_4_-_2025-02-26.pdf); per-circuit limits to be set before races.
+SPEED_LIMIT_KMH = 80.0
+WIDTH_M = 12.0  # [EST] fast lane + working lane in front of the garages, nominal
+ESTIMATE_OFFSET_M = 15.0  # [DESIGN] where an unmapped lane is placed beyond the track edge
 ESTIMATE_BEFORE_M, ESTIMATE_AFTER_M = 350.0, 250.0
-BLEND_M = 60.0  # m over which an estimated lane moves away from / back to the track edge
-SMOOTH_M = 4.0  # m, Gaussian smoothing of every lane along its length
+BLEND_M = 60.0  # [DESIGN] m over which an estimated lane moves away from / back to the track edge
+SMOOTH_M = 4.0  # [DESIGN] m, Gaussian smoothing of every lane along its length
 ALIAS = {"monza": "monza", "sepang": "sepang"}  # named circuits that are also calendar circuits
 
 

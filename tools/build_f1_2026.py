@@ -44,11 +44,13 @@ SOURCES = {
     "geo": ("https://raw.githubusercontent.com/bacinger/f1-circuits/"
             "a78e29225481ccdc90ce93427a6cc11bab1313b8/circuits/{}.geojson"),
 }
+# Processing settings below are design choices ([DESIGN]), tuned on the circuits' maps; the data sources are
+# named in the module docstring.
 SIGMA_M = 2.0  # Gaussian smoothing of the traced GeoJSON line
 OUT_DS = 5.0  # m between written points (like the TUM files)
 MATCH_M = 5.0  # hybrid: survey and current layout "agree" within this distance
 BLEND_M = 40.0  # hybrid: length of the blend between survey and traced line
-R_EARTH = 6378137.0
+R_EARTH = 6378137.0  # [STD] m, WGS 84 equatorial radius
 
 
 def download(src: Path):

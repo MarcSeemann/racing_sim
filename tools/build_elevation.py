@@ -34,11 +34,13 @@ from carsim.f1_calendar import CALENDAR, DATA  # noqa: E402
 from carsim.track import circular_gaussian  # noqa: E402
 
 API = "https://api.opentopodata.org/v1/eudem25m,srtm30m?locations={}"
+# Processing settings below are design choices ([DESIGN]), tuned on the circuits' maps; the data sources are
+# named in the module docstring.
 SAMPLE_M = 10.0  # m between height lookups
 MEDIAN_M = 150.0  # m, running median first: removes buildings, bridges and trees (short spikes)
 SIGMA_M = 30.0  # m, then Gaussian smoothing of the profile along the lap
 OUT_DS = 5.0  # m between written points
-BATCH = 100  # OpenTopoData's limit per request
+BATCH = 100  # OpenTopoData's public API limit of 100 locations per request (https://www.opentopodata.org/#public-api)
 OUT = DATA / "elevation"
 
 # Where the terrain model is wrong (it measures the SURFACE: buildings, stands, tunnels, overpasses),

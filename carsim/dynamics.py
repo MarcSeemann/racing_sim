@@ -44,7 +44,7 @@ from .powertrain import RPM_TO_RADS, engine_torque, full_throttle_torque, overal
 from .tyres import TyreConsts, combined_fast
 from .vehicle import Inputs  # noqa: F401  (re-exported: same inputs plus steer)
 
-V_MIN = 2.0  # m/s floor on slip denominators near standstill
+V_MIN = 2.0  # [DESIGN] m/s floor on slip denominators near standstill
 WHEELS = ("fl", "fr", "rl", "rr")
 SIDE = (1.0, -1.0, 1.0, -1.0)  # +1 left wheels, -1 right wheels
 DEG = math.pi / 180

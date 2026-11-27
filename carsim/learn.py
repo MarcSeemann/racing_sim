@@ -46,6 +46,10 @@ ai_runs/<track>/legacy_<n>/ and training starts fresh; --carry-over keeps its we
     python -m carsim.learn status --track short                       # progress so far
     python -m carsim.learn drive --track short                        # 3 laps with the best driver
     python drive3d.py --track short --learned                         # watch it in 3D
+
+Numbers in this file are training settings (network size, rewards, penalties, how the tests run):
+design choices tested in the notebooks and notebooks/LOG.md, not properties of a real car. The car's
+physical values live in params.py, with their sources.
 """
 import argparse
 import dataclasses

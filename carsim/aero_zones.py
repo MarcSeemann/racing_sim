@@ -15,10 +15,10 @@ import numpy as np
 
 from .track import circular_mean
 
-STRAIGHT_R = 900.0  # m
-MIN_LEN_M = 450.0
-ENTRY_M = 60.0
-SMOOTH_M = 40.0
+STRAIGHT_R = 900.0  # [DESIGN] m (the FIA designates the real zones per circuit)
+MIN_LEN_M = 450.0  # [DESIGN]
+ENTRY_M = 60.0  # [DESIGN]
+SMOOTH_M = 40.0  # [DESIGN]
 
 
 def _find(track) -> np.ndarray:

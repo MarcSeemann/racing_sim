@@ -8,6 +8,15 @@ combination for combined slip (friction ellipse), and load sensitivity
 
 D = mu(Fz) * Fz is the peak force. B is solved so the peak sits at the
 requested slip, so parameters stay physical: peak slip, shape, sliding grip.
+The formula is Pacejka's "Magic Formula": H. B. Pacejka, Tyre and Vehicle Dynamics, 3rd ed.,
+Butterworth-Heinemann 2012, chapter 4.
+
+Where the numbers come from (tag after each value):
+  [EST]     estimate: a plausible value, not from a published source. The tyre model is being rebuilt
+            against real stint data and Pirelli's published figures (notebooks/LOG.md, tyre work, Nov 2026).
+  [RULE]    a rule value, source on the line
+  [DESIGN]  a model setting, not a property of a real tyre or track
+
 Sign convention: positive slip ratio = driving (wheel faster than road);
 positive slip angle gives positive lateral force.
 """
@@ -50,11 +59,11 @@ class TyreCurve:
 @dataclass
 class TyreParams:
     # Race slick on a dry, rubbered track. Values are generic, not from a real tyre.
-    longitudinal: TyreCurve = field(default_factory=lambda: TyreCurve(mu0=1.75, peak_slip=0.11, C=1.65, E=0.10))
-    lateral: TyreCurve = field(default_factory=lambda: TyreCurve(mu0=1.70, peak_slip=math.radians(7.0), C=1.45, E=0.20))
-    nominal_load: float = 4000.0  # N per tyre
-    load_sensitivity: float = -0.08  # d(mu)/mu per unit (Fz - Fz0)/Fz0
-    grip_scale: float = 1.0  # multiplier for track/weather/temperature effects (later phases)
+    longitudinal: TyreCurve = field(default_factory=lambda: TyreCurve(mu0=1.75, peak_slip=0.11, C=1.65, E=0.10))  # [EST] (f1_2025 sets the calibrated mu0, docs/calibration/2025.md)
+    lateral: TyreCurve = field(default_factory=lambda: TyreCurve(mu0=1.70, peak_slip=math.radians(7.0), C=1.45, E=0.20))  # [EST] (f1_2025: calibrated mu0)
+    nominal_load: float = 4000.0  # N per tyre  [EST]
+    load_sensitivity: float = -0.08  # d(mu)/mu per unit (Fz - Fz0)/Fz0  [EST] (f1_2025: calibrated)
+    grip_scale: float = 1.0  # multiplier for track/weather/temperature effects (later phases)  [DESIGN]
 
     def mu(self, curve: TyreCurve, fz: float, scale: float = 1.0) -> float:
         """Grip coefficient at load fz. `scale` = this tyre's own grip factor (temperature, wear...)."""

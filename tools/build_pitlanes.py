@@ -38,6 +38,8 @@ from carsim.f1_calendar import CALENDAR  # noqa: E402
 
 PIT = re.compile(r"\bpit|pitstraat|boxes|boxen|bokszutca|\bstands\b")
 OTHER = re.compile(r"kart|support|\bnational\b|west circuit|stowe|motogp|paddock")
+# Processing settings below are design choices ([DESIGN]), tuned on the circuits' maps; the data sources are
+# named in the module docstring.
 NEAR_M = 80.0  # m from the centreline
 OFF_M = 1.0  # m beyond the white line: closer is the track itself
 LINK_M = 160.0  # m between the ends of two ways that still join, if the gap carries on in both directions

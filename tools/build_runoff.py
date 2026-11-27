@@ -44,6 +44,8 @@ from carsim.f1_calendar import CALENDAR  # noqa: E402
 OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
 UA = {"User-Agent": "carsim-track-builder/0.1"}
 PROFILE_M = runoff.PROFILE_M
+# Processing settings below are design choices ([DESIGN]), tuned on the circuits' maps; the data sources are
+# named in the module docstring.
 GAP_M = 3  # m of unmapped ground before a mapped surface still counts as that surface
 MIN_BARRIER_M = 2.0  # m beyond the line: a barrier line closer than this is a fitting error (permanent circuits)
 STREET_MAX_M = 12.0  # m: street circuits use a mapped barrier this close at most, else the default wall

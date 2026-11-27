@@ -16,6 +16,10 @@ with water depth, when the tyre aquaplanes, and their temperature window.
 
 `cars_on_track` scales how much rubber is laid and water cleared per lap: one
 simulated car stands in for a full field.
+
+Where the numbers come from (tag after each value):
+  [EST]     estimate: a plausible value, not from a published source. The tyre and track model is being
+            rebuilt against real stint data and Pirelli's published figures (notebooks/LOG.md, Nov 2026).
 """
 import math
 from dataclasses import dataclass, field
@@ -38,9 +42,9 @@ class Compound:
 
 
 COMPOUNDS = {
-    "slick": Compound("slick", 1.00, 0.62, 0.25, 50.0, 100.0, 1.0),
-    "intermediate": Compound("intermediate", 0.90, 0.30, 0.6, 75.0, 80.0, 2.0),
-    "wet": Compound("wet", 0.82, 0.18, 1.2, 100.0, 65.0, 3.0),
+    "slick": Compound("slick", 1.00, 0.62, 0.25, 50.0, 100.0, 1.0),  # [EST]
+    "intermediate": Compound("intermediate", 0.90, 0.30, 0.6, 75.0, 80.0, 2.0),  # [EST]
+    "wet": Compound("wet", 0.82, 0.18, 1.2, 100.0, 65.0, 3.0),  # [EST]
 }
 
 
@@ -109,30 +113,30 @@ class Weather:
 # ---- surface parameters -----------------------------------------------------------
 @dataclass
 class SurfaceParams:
-    green_grip: float = 0.93  # grip of an unrubbered track
-    rubber_scale: float = 2.0e6  # J of sliding energy per bin to reach ~63% of full rubber (~30 laps of a field)
-    rubber_wash: float = 0.15  # share of rubber washed away per mm of rain
-    kerb_grip: float = 0.85
-    grass_grip: float = 0.50
-    grass_drag: float = 1500.0  # N per wheel on grass (rolling in soft ground)
-    runoff_grip: float = 0.85  # asphalt run-off: dusty, no rubber
-    gravel_grip: float = 0.45
-    gravel_drag: float = 4000.0  # N per wheel in a gravel trap: it is there to stop the car
-    gravel_bump: float = 0.02  # m
-    soft_ground_v: float = 15.0  # m/s: grass / gravel drag reaches its full value at this speed
-    drain_tau: float = 400.0  # s, standing water drains with this time constant
-    evap_mm_h: float = 0.6  # evaporation on a 30 C track with light wind
-    line_clear_per_lap: float = 0.25  # share of water a full field clears off its line each lap
-    line_width: float = 3.0  # m, half-width of the band the cars run on
-    solar_gain: float = 18.0  # K the sun adds to track over air on a clear day
-    track_tau: float = 1200.0  # s, track temperature time constant (dry)
-    rain_track_tau: float = 300.0  # s, faster when rain is cooling it
-    water_cooling: float = 25.0  # W/K per mm of water per sqrt(m/s), extra tyre cooling
+    green_grip: float = 0.93  # grip of an unrubbered track  [EST]
+    rubber_scale: float = 2.0e6  # J of sliding energy per bin to reach ~63% of full rubber (~30 laps of a field)  [EST]
+    rubber_wash: float = 0.15  # share of rubber washed away per mm of rain  [EST]
+    kerb_grip: float = 0.85  # [EST]
+    grass_grip: float = 0.50  # [EST]
+    grass_drag: float = 1500.0  # N per wheel on grass (rolling in soft ground)  [EST]
+    runoff_grip: float = 0.85  # asphalt run-off: dusty, no rubber  [EST]
+    gravel_grip: float = 0.45  # [EST]
+    gravel_drag: float = 4000.0  # N per wheel in a gravel trap: it is there to stop the car  [EST]
+    gravel_bump: float = 0.02  # m  [EST]
+    soft_ground_v: float = 15.0  # m/s: grass / gravel drag reaches its full value at this speed  [EST]
+    drain_tau: float = 400.0  # s, standing water drains with this time constant  [EST]
+    evap_mm_h: float = 0.6  # evaporation on a 30 C track with light wind  [EST]
+    line_clear_per_lap: float = 0.25  # share of water a full field clears off its line each lap  [EST]
+    line_width: float = 3.0  # m, half-width of the band the cars run on  [EST]
+    solar_gain: float = 18.0  # K the sun adds to track over air on a clear day  [EST]
+    track_tau: float = 1200.0  # s, track temperature time constant (dry)  [EST]
+    rain_track_tau: float = 300.0  # s, faster when rain is cooling it  [EST]
+    water_cooling: float = 25.0  # W/K per mm of water per sqrt(m/s), extra tyre cooling  [EST]
     # Road profile under the wheels (phase 14), felt through the suspension.
-    roughness: float = 0.0015  # m, amplitude of the asphalt's long-wave bumps
-    kerb_height: float = 0.030  # m, peak height of a kerb
-    kerb_period: float = 1.6  # m, ripple length of the kerb's serrations
-    grass_bump: float = 0.012  # m, amplitude of bumps on the grass
+    roughness: float = 0.0015  # m, amplitude of the asphalt's long-wave bumps  [EST]
+    kerb_height: float = 0.030  # m, peak height of a kerb  [EST]
+    kerb_period: float = 1.6  # m, ripple length of the kerb's serrations  [EST]
+    grass_bump: float = 0.012  # m, amplitude of bumps on the grass  [EST]
 
 
 class Conditions:

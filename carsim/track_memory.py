@@ -16,6 +16,9 @@ is). Corners are found once per circuit (`corners`) and cached on the Track obje
     from carsim.track_memory import lookahead, memory
     lookahead(track, i, speed)   # 10 numbers
     memory(track, i)             # 8 numbers
+
+Numbers in this file are design choices for what the driver network sees (how far ahead, what counts
+as a corner), not properties of real circuits.
 """
 import numpy as np
 

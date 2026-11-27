@@ -22,6 +22,10 @@ Everything comes from one seed, so `random_track(42)` is the same circuit every 
     tr = random_track(7)                       # 2.5-6 km, 11-16 m wide
     tr = random_track(7, elevation=15.0)       # with up to ~15 m of climbs and drops
     tr = power_track(7)                        # Monza-like: narrow, long straights, tight chicanes
+
+Numbers in this file are design choices for the generated training circuits. The mixed and street
+circuits were compared with the F1 calendar circuits (bends per km, esses, hairpins, elevation, slopes) in
+notebook 20 and notebooks/LOG.md (26 Nov 2026); the F1 values there come from the calendar data.
 """
 import dataclasses
 import math
@@ -305,7 +309,7 @@ def _walk(segs, ds=1.0):
     return x, y, h
 
 
-K_RATE = 0.006  # 1/m per m: the fastest curvature builds up (a 9 m hairpin over ~18 m of spiral)
+K_RATE = 0.006  # [DESIGN] 1/m per m: the fastest curvature builds up (a 9 m hairpin over ~18 m of spiral)
 
 
 def _bend(r, turn, spiral):
@@ -346,7 +350,7 @@ def _chicane_smooth(rng, cfg, straight: float):
     return [("straight", pre)] + shape + [("straight", rest - pre)]
 
 
-SHRINK_MIN = 0.85  # a corner complex may be shrunk to this share to fit between its straights
+SHRINK_MIN = 0.85  # [DESIGN] a corner complex may be shrunk to this share to fit between its straights
 
 
 def _peak_curvature(segs):

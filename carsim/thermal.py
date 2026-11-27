@@ -12,6 +12,12 @@ Each tyre has two thermal masses: the surface (tread skin) and the core
 Grip factor = temperature window x pressure window x wear. Wear grows with
 sliding energy and accelerates when the tread runs hot. Past the wear "cliff"
 grip falls away quickly.
+
+Where the numbers come from (tag after each value):
+  [EST]     estimate: a plausible value, not from a published source. The tyre model is being rebuilt
+            against real stint data and Pirelli's published figures (notebooks/LOG.md, tyre work, Nov 2026).
+  [RULE]    a rule value, source on the line
+  [DESIGN]  a model setting, not a property of a real tyre or track
 """
 import math
 from dataclasses import dataclass
@@ -19,40 +25,40 @@ from dataclasses import dataclass
 
 @dataclass
 class ThermalParams:
-    c_surface: float = 2500.0  # J/K, tread skin heat capacity
-    c_core: float = 14000.0  # J/K, carcass + gas
-    k_surface_core: float = 120.0  # W/K
-    h_air_base: float = 5.0  # W/K, surface to air at standstill
-    h_air_per_ms: float = 0.6  # W/K per m/s of road speed
-    k_track: float = 15.0  # W/K, surface to track
-    k_core_out: float = 50.0  # W/K, core to rim, brake ducts and air
-    slide_heat_share: float = 0.35  # share of sliding power that enters the tyre
-    flex_coeff: float = 0.016  # core heating = coeff * Fz * v (W)
+    c_surface: float = 2500.0  # J/K, tread skin heat capacity  [EST]
+    c_core: float = 14000.0  # J/K, carcass + gas  [EST]
+    k_surface_core: float = 120.0  # W/K  [EST]
+    h_air_base: float = 5.0  # W/K, surface to air at standstill  [EST]
+    h_air_per_ms: float = 0.6  # W/K per m/s of road speed  [EST]
+    k_track: float = 15.0  # W/K, surface to track  [EST]
+    k_core_out: float = 50.0  # W/K, core to rim, brake ducts and air  [EST]
+    slide_heat_share: float = 0.35  # share of sliding power that enters the tyre  [EST]
+    flex_coeff: float = 0.016  # core heating = coeff * Fz * v (W)  [EST]
 
-    t_opt: float = 100.0  # deg C, peak-grip tread temperature
-    t_window: float = 30.0  # deg C, hot side of the window
-    t_window_cold: float = 45.0  # deg C, cold side: a cold tyre loses grip more gently than an overheated one  # deg C, half-width of the window
-    temp_penalty: float = 0.08  # grip lost at one window-width off the optimum
-    surface_weight: float = 0.7  # effective grip temperature = mix of surface and core
+    t_opt: float = 100.0  # deg C, peak-grip tread temperature  [EST]
+    t_window: float = 30.0  # deg C, hot side of the window  [EST]
+    t_window_cold: float = 45.0  # deg C, cold side: a cold tyre loses grip more gently than an overheated one  # deg C, half-width of the window  [EST]
+    temp_penalty: float = 0.08  # grip lost at one window-width off the optimum  [EST]
+    surface_weight: float = 0.7  # effective grip temperature = mix of surface and core  [EST]
 
     # Off the tarmac: grass and gravel coat the tread (dirt costs grip until it wears off on the asphalt)
     # and the cool, damp ground draws heat out of it.
-    dirt_grip_loss: float = 0.10  # grip lost with a fully dirty tread
-    dirt_pickup_m: float = 4.0  # m rolled on grass/gravel to pick up ~63 % of full dirt
-    dirt_clean_m: float = 250.0  # m on asphalt to shed ~63 % of it (a corner or two)
-    offtrack_cooling: float = 40.0  # W/K, extra tread cooling into grass/gravel
+    dirt_grip_loss: float = 0.10  # grip lost with a fully dirty tread  [EST]
+    dirt_pickup_m: float = 4.0  # m rolled on grass/gravel to pick up ~63 % of full dirt  [EST]
+    dirt_clean_m: float = 250.0  # m on asphalt to shed ~63 % of it (a corner or two)  [EST]
+    offtrack_cooling: float = 40.0  # W/K, extra tread cooling into grass/gravel  [EST]
 
-    pressure_set: float = 1.45  # bar gauge, cold set at blanket temperature
-    pressure_opt: float = 1.60  # bar gauge, hot optimum
-    pressure_penalty: float = 2.0
+    pressure_set: float = 1.45  # bar gauge, cold set at blanket temperature  [EST]
+    pressure_opt: float = 1.60  # bar gauge, hot optimum  [EST]
+    pressure_penalty: float = 2.0  # [EST]
 
-    wear_rate: float = 0.5e-7  # tread fraction per joule of sliding energy (at t_opt)
-    wear_temp_scale: float = 30.0  # wear doubles roughly every 21 deg C above t_opt
-    wear_grip_loss: float = 0.10  # linear grip loss over the useful life
-    cliff: float = 0.75  # wear fraction where the cliff starts
-    cliff_loss: float = 1.2  # extra grip loss per unit wear past the cliff
+    wear_rate: float = 0.5e-7  # tread fraction per joule of sliding energy (at t_opt)  [EST]
+    wear_temp_scale: float = 30.0  # wear doubles roughly every 21 deg C above t_opt  [EST]
+    wear_grip_loss: float = 0.10  # linear grip loss over the useful life  [EST]
+    cliff: float = 0.75  # wear fraction where the cliff starts  [EST]
+    cliff_loss: float = 1.2  # extra grip loss per unit wear past the cliff  [EST]
 
-    blanket_temp: float = 70.0  # deg C at the start of a stint
+    blanket_temp: float = 70.0  # deg C at the start of a stint  [RULE] slicks may be heated to at most 70 C, tread and sidewall, checked with a heat gun (The Race, 2025: https://www.the-race.com/formula-1/f1-teams-warned-over-tyre-temperature-tricks-after-two-breach-limit)
 
 
 @dataclass

@@ -32,13 +32,13 @@ STREET = {"f1:monaco", "f1:singapore", "f1:baku", "f1:jeddah", "f1:las_vegas"}
 def is_street(name: str) -> bool:
     """Walls all the way round: the real street circuits and the generated street:<seed> ones."""
     return name in STREET or name.startswith("street:")
-WALL_M = 1.5
+WALL_M = 1.5  # [EST] m from the kerb to the wall on street circuits
 SLOW_R, FAST_R = 70.0, 400.0  # m
 ASPHALT_M, GRAVEL_M, GRASS_M, INSIDE_M = 25.0, 30.0, 12.0, 6.0
 BEFORE_M, AFTER_M = 60.0, 120.0
-SMOOTH_M = 30.0
+SMOOTH_M = 30.0  # [DESIGN]
 KERB_R, KERB_PAD_M = 350.0, 15.0  # kerbs where the smoothed radius is below KERB_R (m), extended KERB_PAD_M
-PROFILE_M = 60  # metres of surface stored beyond the white line
+PROFILE_M = 60  # [DESIGN] metres of surface stored beyond the white line
 CODE = {"asphalt": 0, "grass": 1, "gravel": 2, "barrier": 3}  # = track.SURFACES
 DATA = Path(__file__).resolve().parent / "data" / "tracks" / "runoff"
 
