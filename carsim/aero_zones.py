@@ -13,6 +13,8 @@ Without other cars on track, DRS works as in qualifying: free use in the zones.
 """
 import numpy as np
 
+from .track import circular_mean
+
 STRAIGHT_R = 900.0  # m
 MIN_LEN_M = 450.0
 ENTRY_M = 60.0
@@ -20,12 +22,12 @@ SMOOTH_M = 40.0
 
 
 def _find(track) -> np.ndarray:
+    """Straight-mode zones (bool per sample): straights of at least MIN_LEN_M (curvature, smoothed over SMOOTH_M,
+    below 1/STRAIGHT_R), each starting ENTRY_M after the corner exit."""
     k = np.abs(np.asarray(track.curvature, float))
     n = len(k)
     ds = track.length / n
-    w = max(int(SMOOTH_M / ds), 1)
-    pad = np.concatenate([k[-w:], k, k[:w]])
-    k = np.convolve(pad, np.ones(w) / w, mode="same")[w:-w]
+    k = circular_mean(k, max(int(SMOOTH_M / ds), 1))
     straight = k < 1.0 / STRAIGHT_R
     out = np.zeros(n, bool)
     if straight.all():

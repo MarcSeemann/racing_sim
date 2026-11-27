@@ -68,6 +68,9 @@ def _solve(track: Track, margin: float, step: int):
 
 
 def _solve_lsq(track: Track, margin: float, step: int):
+    """Minimum-curvature line as a bounded least-squares problem: every `step`-th sample may move sideways
+    (offset along its normal, kept `margin` inside the edges) so that the line's second difference, its
+    curvature, is as small as possible. Returns (sample indices, offsets in m, + left)."""
     # Evenly spaced samples all the way round, including the gap that closes the lap
     # (an odd short gap at the start line would put a kink in the line).
     m_pts = max(len(track.s) // step, 8)

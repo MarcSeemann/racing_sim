@@ -1,5 +1,4 @@
 """Phase 9: weather — rain, standing water, drying line, track temperature, wind, wet tyres."""
-import math
 
 import numpy as np
 import pytest

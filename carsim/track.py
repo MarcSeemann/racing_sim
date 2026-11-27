@@ -20,6 +20,22 @@ import numpy as np
 SURFACES = ("asphalt", "grass", "gravel", "barrier")  # codes of Track.surf_left / surf_right
 
 
+def circular_mean(a, n: int):
+    """Moving average over n samples of a closed lap's samples: the window wraps from the lap's end to its start."""
+    if n <= 1:
+        return a
+    pad = np.concatenate([a[-n:], a, a[:n]])
+    return np.convolve(pad, np.ones(n) / n, mode="same")[n:-n]
+
+
+def circular_gaussian(a, sigma: float):
+    """Gaussian smoothing (sigma in samples) of a closed lap's samples, wrapping round from the end to the start."""
+    h = int(4 * sigma)
+    k = np.exp(-0.5 * (np.arange(-h, h + 1) / sigma) ** 2)
+    k /= k.sum()
+    return np.convolve(np.concatenate([a[-h:], a, a[:h]]), k, "valid")
+
+
 @dataclass
 class Track:
     name: str
@@ -126,10 +142,7 @@ class Track:
         n = int(round(length / ds))
         s = np.linspace(0.0, length, n, endpoint=False)
         xs, ys, zs, wls, wrs = (np.interp(s, sc, a) for a in (xc, yc, zc, wlc, wrc))
-        if smooth > 1:
-            k = np.ones(smooth) / smooth
-            wrap = lambda a: np.convolve(np.concatenate([a[-smooth:], a, a[:smooth]]), k, "same")[smooth:-smooth]
-            xs, ys, zs, wls, wrs = wrap(xs), wrap(ys), wrap(zs), wrap(wls), wrap(wrs)
+        xs, ys, zs, wls, wrs = (circular_mean(a, smooth) for a in (xs, ys, zs, wls, wrs))
         dx, dy = np.gradient(xs), np.gradient(ys)
         dx[0], dy[0] = (xs[1] - xs[-1]) / 2, (ys[1] - ys[-1]) / 2
         dx[-1], dy[-1] = (xs[0] - xs[-2]) / 2, (ys[0] - ys[-2]) / 2

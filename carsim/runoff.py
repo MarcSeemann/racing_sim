@@ -24,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .track import circular_mean
+
 STREET = {"f1:monaco", "f1:singapore", "f1:baku", "f1:jeddah", "f1:las_vegas"}
 
 
@@ -41,13 +43,6 @@ CODE = {"asphalt": 0, "grass": 1, "gravel": 2, "barrier": 3}  # = track.SURFACES
 DATA = Path(__file__).resolve().parent / "data" / "tracks" / "runoff"
 
 
-def _smooth(a, n):
-    if n <= 1:
-        return a
-    pad = np.concatenate([a[-n:], a, a[:n]])
-    return np.convolve(pad, np.ones(n) / n, mode="same")[n:-n]
-
-
 def layout(track, street: bool = False):
     """(room_left, room_right, kind_left, kind_right) arrays for `track`."""
     n = len(track.s)
@@ -55,7 +50,7 @@ def layout(track, street: bool = False):
         room = np.full(n, WALL_M)
         return room, room.copy(), ["asphalt"] * n, ["asphalt"] * n
     ds = track.length / n
-    k = _smooth(np.asarray(track.curvature, float), max(int(SMOOTH_M / ds), 1))
+    k = circular_mean(np.asarray(track.curvature, float), max(int(SMOOTH_M / ds), 1))
     room_l, room_r = np.full(n, GRASS_M), np.full(n, GRASS_M)
     kind_l, kind_r = ["grass"] * n, ["grass"] * n
     before, after = int(BEFORE_M / ds), int(AFTER_M / ds)
@@ -93,10 +88,10 @@ def kerbs(track) -> np.ndarray:
     """Where the kerbs are (bool per sample, both sides): through the corners."""
     n = len(track.s)
     ds = track.length / n
-    k = np.abs(_smooth(np.asarray(track.curvature, float), max(int(SMOOTH_M / ds), 1)))
+    k = np.abs(circular_mean(np.asarray(track.curvature, float), max(int(SMOOTH_M / ds), 1)))
     m = k > 1.0 / KERB_R
     pad = max(int(KERB_PAD_M / ds), 1)
-    return np.convolve(np.concatenate([m[-pad:], m, m[:pad]]).astype(float), np.ones(2 * pad + 1), "same")[pad:-pad] > 0
+    return circular_mean(m.astype(float), 2 * pad + 1) > 0  # widened by KERB_PAD_M either side
 
 
 def profile_from_layout(track, room, kind, kerb_w: float) -> np.ndarray:

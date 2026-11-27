@@ -219,6 +219,9 @@ def _mean(a, b):
 
 
 def observe(car, track, i: int) -> np.ndarray:
+    """What the driver network sees at track sample i (names and order: OBS_NAMES), each scaled to roughly -3..3:
+    the car's motion and attitude to the track, tyres, brakes, fuel and battery, the road ahead (curvature,
+    slope, width, run-off), the corners it remembers, and the physics guide's suggestion."""
     s = car.state
     h = track.heading[i]
     # -1 right edge .. +1 left edge (on a symmetric track: offset / half width)
@@ -506,7 +509,7 @@ def run_episode(theta, cfg: EpisodeConfig, track=None, record=False, hidden=(32,
     pace_lag = 0.0  # metres-weighted shortfall below the guide's speed (pace_penalty)
     edge_excess = 0.0  # metre-metres beyond the line's inner margin (edge_penalty)
     guide = guidance(track, car.p) if cfg.pace_penalty else None
-    limits =cfg.track_limits and car.cond is not None and getattr(track, "_rl", None) is not None
+    limits = cfg.track_limits and car.cond is not None and getattr(track, "_rl", None) is not None
     car.offtrack_time = 0.0
     violations, lap_clean, valid = 0, True, []  # valid[k]: lap k had no track-limits violation
     was_off = False
@@ -573,26 +576,37 @@ def run_episode(theta, cfg: EpisodeConfig, track=None, record=False, hidden=(32,
         if len(lap_times) >= cfg.laps:
             reason = "lap"
             break
-    fitness = (progress + cfg.alive_bonus * s.t - cfg.steer_penalty * steer_travel
-               - cfg.reversal_penalty * reversals - cfg.command_penalty * command_travel
-               - cfg.pace_penalty * pace_lag - cfg.edge_penalty * edge_excess
-               - cfg.limits_penalty * violations)
+    info = {"progress": progress, "laps": lap_times, "reason": reason, "time": s.t, "speed": s.speed,
+            "steer_travel": steer_travel, "reversals": reversals, "command_travel": command_travel,
+            "pace_lag": pace_lag, "edge_excess": edge_excess, "track": cfg.track, "violations": violations,
+            "laps_valid": valid}
+    fitness = episode_fitness(cfg, info, track.length)
+    return (fitness, info, rows) if record else (fitness, info)
+
+
+def episode_fitness(cfg: EpisodeConfig, info: dict, lap_length: float) -> float:
+    """Training score of one drive (info from run_episode): metres covered, minus the penalties the config
+    switches on (steering, reversals, commands, slow pace, edge use, track-limit violations), plus the speed
+    bonus, minus a crash penalty, plus the lap score for clean finished laps."""
+    progress, t, reason = info["progress"], info["time"], info["reason"]
+    fitness = (progress + cfg.alive_bonus * t - cfg.steer_penalty * info["steer_travel"]
+               - cfg.reversal_penalty * info["reversals"] - cfg.command_penalty * info["command_travel"]
+               - cfg.pace_penalty * info["pace_lag"] - cfg.edge_penalty * info["edge_excess"]
+               - cfg.limits_penalty * info["violations"])
     crashed = reason in ("off track", "barrier", "disqualified", "stuck")
-    if cfg.speed_bonus and not crashed and progress > 0 and s.t > 0:
-        fitness += cfg.speed_bonus * progress * (progress / s.t) / SPEED_BONUS_REF
+    if cfg.speed_bonus and not crashed and progress > 0 and t > 0:
+        fitness += cfg.speed_bonus * progress * (progress / t) / SPEED_BONUS_REF
     if reason in ("off track", "barrier", "disqualified"):
-        fitness -= cfg.crash_penalty + cfg.crash_speed_penalty * s.speed
+        fitness -= cfg.crash_penalty + cfg.crash_speed_penalty * info["speed"]
     elif reason == "stuck":  # never cheaper than a fast crash, or standing still becomes attractive
         fitness -= cfg.crash_penalty + cfg.crash_speed_penalty * 60.0
     elif reason == "distance" and cfg.time_bonus:
-        fitness += cfg.time_bonus * max(0.0, cfg.max_distance / cfg.ref_speed - s.t)
-    clean = [t for t, ok in zip(lap_times, valid) if ok]
+        fitness += cfg.time_bonus * max(0.0, cfg.max_distance / cfg.ref_speed - t)
+    laps = info["laps"]
+    clean = [lt for lt, ok in zip(laps, info["laps_valid"]) if ok]
     if clean and cfg.lap_bonus:  # finishing matters most; faster laps score more; deleted laps count for nothing
-        fitness += lap_score(clean, cfg.laps, track.length) if len(clean) == len(lap_times) else 1000.0 * len(clean)
-    info = {"progress": progress, "laps": lap_times, "reason": reason, "time": s.t, "speed": s.speed,
-            "steer_travel": steer_travel, "reversals": reversals, "command_travel": command_travel, "pace_lag": pace_lag, "edge_excess": edge_excess, "track": cfg.track, "violations": violations,
-            "laps_valid": valid}
-    return (fitness, info, rows) if record else (fitness, info)
+        fitness += lap_score(clean, cfg.laps, lap_length) if len(clean) == len(laps) else 1000.0 * len(clean)
+    return fitness
 
 
 # ---- evolution strategies --------------------------------------------------------------------
@@ -745,6 +759,9 @@ PROGRESS_HEADER = ("generation,practice_mean,practice_best,best_ever,test_progre
 
 
 def save_checkpoint(path: Path, theta, adam, gen, best, cfg, history):
+    """Save a run so it can resume and be driven: checkpoint.npz (current weights, optimiser state, best driver),
+    policy.npy (the best driver), config.json, and one progress.csv line (`history`). Files are written to a
+    temporary name and then renamed, so a job killed mid-write never leaves a broken file."""
     path.mkdir(parents=True, exist_ok=True)
     tmp = path / "checkpoint.tmp.npz"
     np.savez(tmp, theta=theta, m=adam.m, v=adam.v, t=adam.t, gen=gen,
@@ -936,25 +953,12 @@ def _test_detail(tests, test_res) -> str:
 
 def train(cfg: TrainConfig, workers: int = 2, generations: int | None = None, hours: float | None = None,
           log=print, init_from: str | None = None, carry_over: bool = False):
-    """Train (or continue training) the driver for cfg's track(s). Ctrl+C stops after saving."""
-    if cfg.episode.steer_smoothing != cfg.steer_smoothing:  # the tests drive like the practice runs
-        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, steer_smoothing=cfg.steer_smoothing))
-    if cfg.episode.assist_pace != cfg.assist_pace:
-        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, assist_pace=cfg.assist_pace))
-    if not 0.0 <= cfg.assist_pace <= 1.5:
-        raise ValueError(f"assist_pace must be in [0, 1.5], not {cfg.assist_pace}")
-    src = init_from or cfg.init_from
-    if src and bool(run_assist_pace(run_dir(src))) != bool(cfg.assist_pace):  # another pace is fine: still corrections
-        raise ValueError(f"{src} was trained with assist_pace {run_assist_pace(run_dir(src))}, not {cfg.assist_pace}: "
-                         "an assisted driver's outputs are corrections, unassisted ones are controls")
-    if not 0.0 <= cfg.steer_smoothing < 1.0:
-        raise ValueError(f"steer_smoothing must be in [0, 1), not {cfg.steer_smoothing}")
-    if cfg.select not in ("score", "laps"):
-        raise ValueError(f"select must be 'score' or 'laps', not {cfg.select!r}")
-    hidden_from_training = [n for n in (*cfg.track_list(), *cfg.validation, *cfg.practice_tracks) if is_calendar(n)]
-    if hidden_from_training:  # the F1 calendar is a held-out test set: never practised on, never picks
-        raise ValueError(f"{', '.join(hidden_from_training)}: the F1 calendar circuits are held out (report "
-                         "only); drive them with python -m carsim.f1_calendar drive")
+    """Train (or continue training) the driver for cfg's track(s). Ctrl+C stops after saving.
+
+    Evolution strategies: each generation tries `population` mirrored random changes of the weights on the
+    practice runs, steps the weights towards the better-scoring ones (Adam), and drives the tests with the
+    current weights; the best driver on the tests so far is saved as policy.npy."""
+    cfg = _checked_config(cfg, init_from)
     out = run_dir(cfg.run_name())
     rng = np.random.default_rng(cfg.seed)
     policy = Policy(N_OBS, cfg.hidden).init_random(rng)
@@ -965,16 +969,10 @@ def train(cfg: TrainConfig, workers: int = 2, generations: int | None = None, ho
     gen, best = _load_start(out, cfg, policy, adam, log, init_from or cfg.init_from, carry_over)
     rng = np.random.default_rng(cfg.seed + gen)
     t_start = time.time()
-    t_before = 0.0  # minutes trained in earlier runs (training time adds up across resumes)
-    prog_file = out / "progress.csv"
-    if gen > 0 and prog_file.exists():
-        lines = prog_file.read_text().strip().splitlines()
-        try:
-            t_before = float(dict(zip(lines[0].split(","), lines[-1].split(",")))["minutes"])
-        except (KeyError, ValueError, IndexError):
-            pass
+    t_before = _minutes_trained(out) if gen > 0 else 0.0  # training time adds up across resumes
     half = cfg.population // 2
     tests = test_configs(cfg)
+    test_laps = cfg.test_laps or cfg.laps
     try:
         with ProcessPoolExecutor(max_workers=workers) as ex:
             while True:
@@ -988,7 +986,6 @@ def train(cfg: TrainConfig, workers: int = 2, generations: int | None = None, ho
                 # Plus the real test: `laps` laps from the line on every track, with the current network.
                 # Random mode: now and then a lap of a circuit it never trains on (reported only).
                 unseen = []
-                test_laps = cfg.test_laps or cfg.laps
                 if (cfg.random and cfg.test_track and cfg.test_track not in cfg.practice_tracks
                         and gen % cfg.test_every == 0):
                     unseen = [dataclasses.replace(cfg.episode, track=cfg.test_track, laps=test_laps, start_s=0.0,
@@ -1013,39 +1010,88 @@ def train(cfg: TrainConfig, workers: int = 2, generations: int | None = None, ho
                               else float(sum(r[0] for r in test_res)))
                 if centre_fit > best["fitness"]:
                     best = {"theta": centre, "fitness": centre_fit}
-                laps = [lt for r in test_res for lt in r[1]["laps"][:cfg.laps]]
-                all_done = all(len(r[1]["laps"]) >= cfg.laps for r in test_res)
-                best_lap = min(laps) if laps else float("nan")
-                total = sum(laps) if all_done else float("nan")
-                t_drive = sum(r[1]["time"] for r in test_res)
-                steer_rate = sum(r[1]["steer_travel"] for r in test_res) / max(t_drive, 1e-9)
-                prog = sum(r[1]["progress"] for r in test_res)
                 mins = t_before + (time.time() - t_start) / 60
-                line = (f"{gen},{fit.mean():.1f},{fit.max():.1f},{best['fitness']:.1f},{prog:.1f},"
-                        f"{int(all_done)},{best_lap:.3f},{mins:.2f},{len(laps)},{total:.3f},{steer_rate:.3f},"
-                        f"{un['progress'] if un else float('nan'):.1f},"
-                        f"{un['laps'][0] if un and un['laps'] else float('nan'):.3f},"
-                        f"{_test_detail(tests, test_res)}")
-                save_checkpoint(out, policy.theta, adam, gen, best, cfg, line)
-                parts = []
-                for t, r in zip(tests, test_res):
-                    lt = r[1]["laps"][:cfg.laps]
-                    txt = " ".join(f"{x:.2f}" for x in lt) or "-"
-                    if len(lt) < cfg.laps:
-                        txt += f" then {r[1]['reason']} at {r[1]['progress']:.0f} m"
-                    parts.append(f"{t.track}: {txt}")
-                if un:
-                    lt = " ".join(f"{x:.2f}" for x in un["laps"][:test_laps])
-                    if len(un["laps"]) >= test_laps:
-                        parts.append(f"unseen {cfg.test_track}: {lt}")
-                    else:
-                        parts.append(f"unseen {cfg.test_track}: {(lt + ' then ') if lt else ''}"
-                                     f"{un['reason']} at {un['progress']:.0f} m")
+                save_checkpoint(out, policy.theta, adam, gen, best, cfg,
+                                _progress_line(gen, fit, best, mins, cfg, tests, test_res, un))
                 log(f"gen {gen:4d}  practice mean {fit.mean():6.0f} best {fit.max():6.0f}  |  test laps: "
-                    f"{'; '.join(parts)}  |  best ever {best['fitness']:.0f}  {mins:5.1f} min")
+                    f"{_test_report(cfg, tests, test_res, un, test_laps)}  |  best ever {best['fitness']:.0f}  "
+                    f"{mins:5.1f} min")
     except KeyboardInterrupt:
         log("stopped; progress is saved — run the same command to continue")
     return best
+
+
+def _checked_config(cfg: TrainConfig, init_from: str | None) -> TrainConfig:
+    """cfg with the tests driving like the practice runs (same steering smoothing and assist pace); raises
+    ValueError on settings that make no sense or would train on the held-out F1 calendar."""
+    if cfg.episode.steer_smoothing != cfg.steer_smoothing:  # the tests drive like the practice runs
+        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, steer_smoothing=cfg.steer_smoothing))
+    if cfg.episode.assist_pace != cfg.assist_pace:
+        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, assist_pace=cfg.assist_pace))
+    if not 0.0 <= cfg.assist_pace <= 1.5:
+        raise ValueError(f"assist_pace must be in [0, 1.5], not {cfg.assist_pace}")
+    src = init_from or cfg.init_from
+    if src and bool(run_assist_pace(run_dir(src))) != bool(cfg.assist_pace):  # another pace is fine: still corrections
+        raise ValueError(f"{src} was trained with assist_pace {run_assist_pace(run_dir(src))}, not {cfg.assist_pace}: "
+                         "an assisted driver's outputs are corrections, unassisted ones are controls")
+    if not 0.0 <= cfg.steer_smoothing < 1.0:
+        raise ValueError(f"steer_smoothing must be in [0, 1), not {cfg.steer_smoothing}")
+    if cfg.select not in ("score", "laps"):
+        raise ValueError(f"select must be 'score' or 'laps', not {cfg.select!r}")
+    hidden_from_training = [n for n in (*cfg.track_list(), *cfg.validation, *cfg.practice_tracks) if is_calendar(n)]
+    if hidden_from_training:  # the F1 calendar is a held-out test set: never practised on, never picks
+        raise ValueError(f"{', '.join(hidden_from_training)}: the F1 calendar circuits are held out (report "
+                         "only); drive them with python -m carsim.f1_calendar drive")
+    return cfg
+
+
+def _minutes_trained(out: Path) -> float:
+    """Training minutes in the run's last progress.csv line (0 if there is none)."""
+    f = out / "progress.csv"
+    if not f.exists():
+        return 0.0
+    lines = f.read_text().strip().splitlines()
+    try:
+        return float(dict(zip(lines[0].split(","), lines[-1].split(",")))["minutes"])
+    except (KeyError, ValueError, IndexError):
+        return 0.0
+
+
+def _progress_line(gen, fit, best, mins, cfg, tests, test_res, un) -> str:
+    """One progress.csv line (columns: PROGRESS_HEADER) for a generation: practice scores, best score,
+    the tests' distance, laps and times, steering rate, the unseen-circuit test, per-circuit detail."""
+    laps = [lt for r in test_res for lt in r[1]["laps"][:cfg.laps]]
+    all_done = all(len(r[1]["laps"]) >= cfg.laps for r in test_res)
+    best_lap = min(laps) if laps else float("nan")
+    total = sum(laps) if all_done else float("nan")
+    t_drive = sum(r[1]["time"] for r in test_res)
+    steer_rate = sum(r[1]["steer_travel"] for r in test_res) / max(t_drive, 1e-9)
+    prog = sum(r[1]["progress"] for r in test_res)
+    nan = float("nan")
+    return (f"{gen},{fit.mean():.1f},{fit.max():.1f},{best['fitness']:.1f},{prog:.1f},"
+            f"{int(all_done)},{best_lap:.3f},{mins:.2f},{len(laps)},{total:.3f},{steer_rate:.3f},"
+            f"{un['progress'] if un else nan:.1f},"
+            f"{un['laps'][0] if un and un['laps'] else nan:.3f},"
+            f"{_test_detail(tests, test_res)}")
+
+
+def _test_report(cfg, tests, test_res, un, test_laps: int) -> str:
+    """The tests in words for the training log: lap times per circuit, or where and how the drive ended."""
+    parts = []
+    for t, r in zip(tests, test_res):
+        lt = r[1]["laps"][:cfg.laps]
+        txt = " ".join(f"{x:.2f}" for x in lt) or "-"
+        if len(lt) < cfg.laps:
+            txt += f" then {r[1]['reason']} at {r[1]['progress']:.0f} m"
+        parts.append(f"{t.track}: {txt}")
+    if un:
+        lt = " ".join(f"{x:.2f}" for x in un["laps"][:test_laps])
+        if len(un["laps"]) >= test_laps:
+            parts.append(f"unseen {cfg.test_track}: {lt}")
+        else:
+            parts.append(f"unseen {cfg.test_track}: {(lt + ' then ') if lt else ''}"
+                         f"{un['reason']} at {un['progress']:.0f} m")
+    return "; ".join(parts)
 
 
 # ---- practice sessions: learning a circuit before the race -------------------------------------
@@ -1110,6 +1156,7 @@ def run_steer_smoothing(path: Path) -> float:
 
 
 def _run_hidden(path: Path):
+    """The hidden layer sizes of a run's network ((32, 32) for runs from before it was saved)."""
     f = path / "config.json"
     if f.exists():
         try:
@@ -1126,6 +1173,19 @@ def load_policy(track: str):
     if not p.exists():
         raise FileNotFoundError(f"no trained driver for {track!r} yet: run python -m carsim.learn train --track {track}")
     return adapt_theta(np.load(p), _run_hidden(d), _saved_obs_names(d))[0]
+
+
+def drive_run(path: Path, track: str, laps: int = 3, end_of_run: bool = False) -> dict:
+    """Drive a saved run's driver `laps` laps from the line on `track`, as it was trained to drive (its network
+    size, observation layout, steering smoothing and assist pace). end_of_run: the weights where training
+    stood (checkpoint.npz) instead of the best driver (policy.npy). Returns run_episode's info."""
+    path = Path(path)
+    hidden = _run_hidden(path)
+    raw = np.load(path / "checkpoint.npz")["theta"] if end_of_run else np.load(path / "policy.npy")
+    theta = adapt_theta(raw, hidden, _saved_obs_names(path))[0]
+    cfg = EpisodeConfig(track=track, laps=laps, max_time=default_max_time(track, laps),
+                        steer_smoothing=run_steer_smoothing(path), assist_pace=run_assist_pace(path))
+    return run_episode(theta, cfg, hidden=hidden)[1]
 
 
 class LearnedDriver:
@@ -1178,7 +1238,8 @@ class LearnedDriver:
 
 
 # ---- command line ---------------------------------------------------------------------------
-def main(argv=None):
+def _parser() -> argparse.ArgumentParser:
+    """The command line: train, practice, status and drive, with their options."""
     ap = argparse.ArgumentParser(prog="python -m carsim.learn", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1263,82 +1324,111 @@ def main(argv=None):
                        help="drive: use the driver of this training run, e.g. random (default: the track's own)")
         p.add_argument("--laps", type=int, default=3)
         p.add_argument("--car", choices=["2025", "2026"], default="2025")
-    a = ap.parse_args(argv)
+    return ap
 
-    if a.cmd == "train":
-        tracks = tuple(x.strip() for x in a.tracks.split(",")) if a.tracks else ()
-        if any(is_calendar(n) for n in (a.track, *tracks)):
-            ap.error("the f1:<key> circuits (2026 calendar) are a held-out test set and are never trained on; "
+
+TRACK_NAMES = "short, test, hill, monza, random:<seed>, power:<seed>, mixed:<seed>, street:<seed>"
+CALENDAR_HELD_OUT = ("the f1:<key> circuits (2026 calendar) are a held-out test set and are never trained on; "
                      "drive them with: python -m carsim.f1_calendar drive --policy <run>")
-        practice = tuple(x.strip() for x in a.practice_tracks.split(",")) if a.practice_tracks else ()
-        if practice and a.track != "random":
-            ap.error("--practice-tracks needs --track random")
-        if any(is_calendar(n) for n in practice):
-            ap.error("the f1:<key> circuits (2026 calendar) are a held-out test set and are never trained on")
-        for n in (*tracks, *practice):
-            if n not in TRACKS or n == "random":
-                ap.error(f"unknown track {n!r} (short, test, hill, monza, random:<seed>, power:<seed>, mixed:<seed>, street:<seed>)")
-        named = tracks or (a.track,)
-        longest = 0.0 if a.track == "random" else max(default_max_time(n, a.laps) for n in named)
-        ep = EpisodeConfig(track=a.track, laps=a.laps, max_time=a.max_time or longest,
-                           realistic=not a.legacy_car, car=a.car)
-        validation = TrainConfig.validation + (("power:0", "power:1") if a.power_share > 0 else ()) \
-            + (("mixed:0", "mixed:1", "mixed:2") if a.mixed_share > 0 else ()) \
-            + (("street:0", "street:1") if a.street_share > 0 else ())
-        if a.power_share + a.mixed_share + a.street_share > 1.0:
-            ap.error("--power-share + --mixed-share + --street-share must not exceed 1")
-        cfg = TrainConfig(track=tracks[0] if tracks else a.track, tracks=tracks, population=a.population, seed=a.seed,
-                          laps=a.laps, starts=a.starts, test_track=a.test_track, episode=ep, name=a.name,
-                          power_share=a.power_share, mixed_share=a.mixed_share, street_share=a.street_share,
-                          fast_corner_share=a.fast_corner_share,
-                          steer_penalty=a.steer_penalty, tracks_per_gen=a.tracks_per_gen,
-                          test_laps=a.test_laps, test_every=a.test_every, validation=validation,
-                          select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus,
-                          reversal_penalty=a.reversal_penalty, limits_penalty=a.limits_penalty,
-                          steer_smoothing=a.steer_smoothing, assist_pace=a.assist_pace,
-                          command_penalty=a.command_penalty,
-                          pace_penalty=a.pace_penalty, edge_penalty=a.edge_penalty)
-        what = "new random circuits every generation" if cfg.random else ", ".join(cfg.track_list())
-        print(f"training a driver for {what} ({a.laps} laps) with {a.workers} workers; "
-              f"checkpoints in {run_dir(cfg.run_name())}/")
-        train(cfg, workers=a.workers, generations=a.generations, hours=a.hours, init_from=a.init_from,
-              carry_over=a.carry_over)
-    elif a.cmd == "status":
-        f = run_dir(a.run or a.track) / "progress.csv"
-        if not f.exists():
-            print("no training yet")
-            return
-        lines = f.read_text().strip().splitlines()
-        print(lines[0])
-        for ln in lines[1:][-15:]:
-            print(ln)
-    elif a.cmd == "practice":
-        names = [x.strip() for x in a.track.split(",") if x.strip()]
-        for n in names:
-            if n not in TRACKS or n == "random":
-                ap.error(f"unknown track {n!r}")
-        theta, hidden = load_policy(a.run), _run_hidden(run_dir(a.run))
-        rows = []
-        for n in names:
-            r = practice_session(theta, n, generations=a.generations, population=a.population,
-                                 workers=a.workers, hidden=hidden, laps=a.laps,
-                                 assist_pace=run_assist_pace(run_dir(a.run)))
-            rows.append((n, _test_summary(r["before"], a.laps), _test_summary(r["after"], a.laps)))
-            print(f"{n}: before practice {rows[-1][1]}  |  after {a.generations} generations {rows[-1][2]}")
-        if len(rows) > 1:
-            print("\ncircuit            before practice                      after practice")
-            for n, b, aft in rows:
-                print(f"{n:18s} {b:36s} {aft}")
-    elif a.cmd == "drive":
-        if a.track not in TRACKS or a.track == "random":
-            ap.error(f"unknown track {a.track!r}")
-        rd = run_dir(a.run or a.track)
-        cfg = EpisodeConfig(track=a.track, laps=a.laps, max_time=default_max_time(a.track, a.laps) + 100.0,
-                            car=a.car, steer_smoothing=run_steer_smoothing(rd), assist_pace=run_assist_pace(rd))
-        fit, info = run_episode(load_policy(a.run or a.track), cfg, hidden=_run_hidden(run_dir(a.run or a.track)))
-        laps = " ".join(f"{x:.2f}" for x in info["laps"]) or "none"
-        tail = "" if len(info["laps"]) >= a.laps else f" ({info['reason']} after {info['progress']:.0f} m)"
-        print(f"learned driver on {a.track}: laps {laps}{tail}; steering {info['steer_travel'] / info['time']:.2f} rad/s average")
+
+
+def _names(arg) -> tuple:
+    """'a, b,c' -> ('a', 'b', 'c'); None or '' -> ()."""
+    return tuple(x.strip() for x in arg.split(",") if x.strip()) if arg else ()
+
+
+def _check_tracks(ap, names, trained: bool = False):
+    """Stop with a usage error on a name that is not a circuit ('random' alone is a --track mode, not a
+    circuit), or, for circuits that are trained on, on a held-out F1 calendar circuit."""
+    for n in names:
+        if trained and is_calendar(n):
+            ap.error(CALENDAR_HELD_OUT)
+        if n not in TRACKS or n == "random":
+            ap.error(f"unknown track {n!r} ({TRACK_NAMES})")
+
+
+def _cmd_train(a, ap):
+    """Train a driver (see TrainConfig) and save it under ai_runs/<run>/."""
+    tracks, practice = _names(a.tracks), _names(a.practice_tracks)
+    if is_calendar(a.track):
+        ap.error(CALENDAR_HELD_OUT)
+    if practice and a.track != "random":
+        ap.error("--practice-tracks needs --track random")
+    _check_tracks(ap, (*tracks, *practice), trained=True)
+    if a.power_share + a.mixed_share + a.street_share > 1.0:
+        ap.error("--power-share + --mixed-share + --street-share must not exceed 1")
+    named = tracks or (a.track,)
+    longest = 0.0 if a.track == "random" else max(default_max_time(n, a.laps) for n in named)
+    ep = EpisodeConfig(track=a.track, laps=a.laps, max_time=a.max_time or longest,
+                       realistic=not a.legacy_car, car=a.car)
+    # Held-out circuits that pick the best driver: one or more of each kind the run practises on.
+    validation = TrainConfig.validation + (("power:0", "power:1") if a.power_share > 0 else ()) \
+        + (("mixed:0", "mixed:1", "mixed:2") if a.mixed_share > 0 else ()) \
+        + (("street:0", "street:1") if a.street_share > 0 else ())
+    cfg = TrainConfig(track=tracks[0] if tracks else a.track, tracks=tracks, population=a.population, seed=a.seed,
+                      laps=a.laps, starts=a.starts, test_track=a.test_track, episode=ep, name=a.name,
+                      power_share=a.power_share, mixed_share=a.mixed_share, street_share=a.street_share,
+                      fast_corner_share=a.fast_corner_share,
+                      steer_penalty=a.steer_penalty, tracks_per_gen=a.tracks_per_gen,
+                      test_laps=a.test_laps, test_every=a.test_every, validation=validation,
+                      select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus,
+                      reversal_penalty=a.reversal_penalty, limits_penalty=a.limits_penalty,
+                      steer_smoothing=a.steer_smoothing, assist_pace=a.assist_pace,
+                      command_penalty=a.command_penalty,
+                      pace_penalty=a.pace_penalty, edge_penalty=a.edge_penalty)
+    what = "new random circuits every generation" if cfg.random else ", ".join(cfg.track_list())
+    print(f"training a driver for {what} ({a.laps} laps) with {a.workers} workers; "
+          f"checkpoints in {run_dir(cfg.run_name())}/")
+    train(cfg, workers=a.workers, generations=a.generations, hours=a.hours, init_from=a.init_from,
+          carry_over=a.carry_over)
+
+
+def _cmd_status(a, ap):
+    """Print the last 15 lines of a run's progress.csv."""
+    f = run_dir(a.run or a.track) / "progress.csv"
+    if not f.exists():
+        print("no training yet")
+        return
+    lines = f.read_text().strip().splitlines()
+    print("\n".join([lines[0], *lines[1:][-15:]]))
+
+
+def _cmd_practice(a, ap):
+    """Free practice of a trained driver on each circuit, test before and after (nothing is saved)."""
+    names = _names(a.track)
+    _check_tracks(ap, names)
+    rd = run_dir(a.run)
+    theta, hidden = load_policy(a.run), _run_hidden(rd)
+    rows = []
+    for n in names:
+        r = practice_session(theta, n, generations=a.generations, population=a.population,
+                             workers=a.workers, hidden=hidden, laps=a.laps, assist_pace=run_assist_pace(rd))
+        rows.append((n, _test_summary(r["before"], a.laps), _test_summary(r["after"], a.laps)))
+        print(f"{n}: before practice {rows[-1][1]}  |  after {a.generations} generations {rows[-1][2]}")
+    if len(rows) > 1:
+        print("\ncircuit            before practice                      after practice")
+        for n, b, aft in rows:
+            print(f"{n:18s} {b:36s} {aft}")
+
+
+def _cmd_drive(a, ap):
+    """Drive a run's best driver on one circuit and print its laps."""
+    _check_tracks(ap, (a.track,))
+    run = a.run or a.track
+    rd = run_dir(run)
+    cfg = EpisodeConfig(track=a.track, laps=a.laps, max_time=default_max_time(a.track, a.laps) + 100.0,
+                        car=a.car, steer_smoothing=run_steer_smoothing(rd), assist_pace=run_assist_pace(rd))
+    _, info = run_episode(load_policy(run), cfg, hidden=_run_hidden(rd))
+    laps = " ".join(f"{x:.2f}" for x in info["laps"]) or "none"
+    tail = "" if len(info["laps"]) >= a.laps else f" ({info['reason']} after {info['progress']:.0f} m)"
+    print(f"learned driver on {a.track}: laps {laps}{tail}; steering {info['steer_travel'] / info['time']:.2f} rad/s average")
+
+
+def main(argv=None):
+    """python -m carsim.learn {train,practice,status,drive} ... (see --help)."""
+    ap = _parser()
+    a = ap.parse_args(argv)
+    {"train": _cmd_train, "status": _cmd_status, "practice": _cmd_practice, "drive": _cmd_drive}[a.cmd](a, ap)
 
 
 if __name__ == "__main__":

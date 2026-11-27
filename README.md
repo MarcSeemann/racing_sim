@@ -232,6 +232,10 @@ into the run):
     python -m carsim.learn drive --policy random --track f1:suzuka       # one circuit
     python analysis/calendar_report.py                                   # the maps below
 
+To compare several runs at once (standard tests, new circuits no run trains on, the calendar; one CSV):
+
+    python tools/evaluate.py --runs r-a100,v-mix --dir cluster_runs --end --unseen --calendar --out results.csv
+
 12 circuits (and Monza) are the TUM survey unchanged; Melbourne, Barcelona, Zandvoort and Yas
 Marina were rebuilt after the survey, so they keep it where the layout is unchanged and take the
 current layout from the [f1-circuits](https://github.com/bacinger/f1-circuits) traces (MIT) where

@@ -104,6 +104,8 @@ class LongitudinalCar:
 
     # ---- one fixed step --------------------------------------------------
     def step(self, inp: Inputs, dt: float) -> dict:
+        """Advance the straight-line car by dt (s) with driver inputs `inp`: gear change, engine, clutch, tyres,
+        aero and brakes. Returns this step's telemetry row."""
         s, p, c, env = self.state, self.p, self.p.chassis, self.env
         r = c.wheel_radius
 

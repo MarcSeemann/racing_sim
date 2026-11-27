@@ -12,14 +12,13 @@ triggers are throttle/brake, A/B shift.
 """
 import argparse
 import math
-import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from carsim import Car2D, CarParams, race_car  # noqa: E402
+from carsim import Car2D, race_car  # noqa: E402
 from carsim.conditions import Conditions, Weather  # noqa: E402
 from carsim.drivers import LapDriver  # noqa: E402
 from carsim.compare import LiveDelta  # noqa: E402

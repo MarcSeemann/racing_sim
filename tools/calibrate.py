@@ -110,6 +110,8 @@ def apex_speeds(dist, speed, window_m: float = 120.0, max_kmh: float = 260.0):
 
 
 def compare(year: int, keys, car_kw: dict, log=print, car: str = "2025"):
+    """Simulated lap of each circuit vs the real pole lap of `year`: one row per circuit with both lap times,
+    top speeds and apex speeds (mean corner minimum)."""
     from carsim.lapsim import lap
     from carsim.params import race_car
     rows = []
@@ -143,6 +145,7 @@ def compare(year: int, keys, car_kw: dict, log=print, car: str = "2025"):
 
 
 def main():
+    """Command line: fetch the pole laps, or compare them with the simulation."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["fetch", "compare"])
     ap.add_argument("--year", type=int, default=2025)

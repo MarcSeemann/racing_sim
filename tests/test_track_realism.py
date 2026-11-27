@@ -5,7 +5,7 @@ import pytest
 
 from carsim import thermal
 from carsim.circuits import PUBLISHED_RANGE_M, get_track, published_scale
-from carsim.runoff import CODE, kerbs, mapped_profile
+from carsim.runoff import CODE, mapped_profile
 from carsim.server import _rle, surface_message
 from carsim.track import SURFACES, Track
 

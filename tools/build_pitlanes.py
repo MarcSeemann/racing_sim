@@ -81,8 +81,8 @@ def raceway_ways(osm: dict, to_xy):
 def routes(ways):
     """Every route through the ways (each used once), following shared end nodes or ends within LINK_M."""
     # one-way ways only as drawn; two-way ways either way round
-    opts = [w for w in ways] + [w.reversed() for w in ways if not w.oneway]
-    ident = [i for i in range(len(ways))] + [i for i, w in enumerate(ways) if not w.oneway]
+    opts = list(ways) + [w.reversed() for w in ways if not w.oneway]
+    ident = list(range(len(ways))) + [i for i, w in enumerate(ways) if not w.oneway]
 
     def unit(v):
         return v / max(np.hypot(*v), 1e-9)
@@ -162,6 +162,8 @@ def clear_of_track(track, lane):
 
 
 def build_one(c, src: Path, check: bool, log=print):
+    """Pit lane of one circuit (c: f1_calendar.Circuit): the longest OpenStreetMap pit-lane route beside the
+    start line, cleaned and placed on the track; an estimate where the map has none."""
     track = _get_track(f"f1:{c.key}")
     osm = json.loads((src / "osm" / f"{c.geo}.osm.json").read_text())
     local, R, t = place(track, c, src)
@@ -204,6 +206,7 @@ def build_one(c, src: Path, check: bool, log=print):
 
 
 def main():
+    """Command line (see the module docstring)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sources", type=Path, required=True)
     ap.add_argument("--check", action="store_true")

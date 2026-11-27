@@ -1,5 +1,4 @@
 """Phase 13: physical limits — control rates, tyre relaxation, carbon brake temperature, shift protection."""
-import math
 
 import pytest
 

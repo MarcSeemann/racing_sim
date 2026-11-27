@@ -36,6 +36,7 @@ from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from carsim.f1_calendar import CALENDAR, DATA  # noqa: E402
+from carsim.track import circular_gaussian  # noqa: E402
 
 SOURCES = {
     "tum": ("https://raw.githubusercontent.com/TUMFTM/racetrack-database/"
@@ -87,21 +88,9 @@ def spline(P, ds=1.0, *cols):
     return resample(np.c_[sp[0], sp[1]], ds, *sp[2:])
 
 
-def gauss_closed(a, sigma):
-    h = int(4 * sigma)
-    k = np.exp(-0.5 * (np.arange(-h, h + 1) / sigma) ** 2)
-    k /= k.sum()
-    return np.convolve(np.concatenate([a[-h:], a, a[:h]]), k, "valid")
-
-
 def headings(P):
     d = np.roll(P, -1, axis=0) - np.roll(P, 1, axis=0)
     return d / np.hypot(*d.T)[:, None]
-
-
-def signed_area(P):
-    x, y = P.T
-    return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
 
 
 # ---- sources -----------------------------------------------------------------------------
@@ -118,7 +107,7 @@ def geo_line(path: Path, reverse: bool):
     if reverse:
         P = np.roll(P[::-1], 1, axis=0)  # same start point, the other way round
     (L,) = spline(P, 1.0)
-    L = np.c_[gauss_closed(L[:, 0], SIGMA_M), gauss_closed(L[:, 1], SIGMA_M)]
+    L = np.c_[circular_gaussian(L[:, 0], SIGMA_M), circular_gaussian(L[:, 1], SIGMA_M)]
     return resample(L, 1.0)[0]
 
 
@@ -190,7 +179,7 @@ def hybrid(G, T, wr, wl):
     m = runs_fix((d < MATCH_M) & same_way, min_true=60, min_false=15)
     # weight of the survey: 0 on the rebuilt parts, ramping up to 1 inside the agreeing parts
     # (the ramp lies entirely where the two agree, so it never pulls towards an old layout)
-    w = np.clip(2 * gauss_closed(m.astype(float), BLEND_M / 2) - 1, 0, 1)
+    w = np.clip(2 * circular_gaussian(m.astype(float), BLEND_M / 2) - 1, 0, 1)
     P = w[:, None] * T[j] + (1 - w[:, None]) * G
     w_r = w * wr[j] + (1 - w) * np.median(wr)
     w_l = w * wl[j] + (1 - w) * np.median(wl)
@@ -204,6 +193,8 @@ def header(c, note):
 
 
 def build(src: Path, check: bool, only=None):
+    """Centreline CSV of every calendar circuit (or the keys in `only`) from its `source`: "tum", "geo" or
+    "hybrid", as in the module docstring (check: compare only, write nothing)."""
     for c in CALENDAR:
         if only and c.key not in only:
             continue

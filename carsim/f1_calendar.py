@@ -106,13 +106,10 @@ def load(key: str, elevation: bool = True):
 
 # ---- report: drive a trained driver round the calendar -------------------------------------
 def _drive_one(args):
+    """(circuit, info) of run `run`'s best driver on one circuit (a worker process's job)."""
     run, name, laps = args
     from . import learn
-    cfg = learn.EpisodeConfig(track=name, laps=laps, max_time=learn.default_max_time(name, laps),
-                              steer_smoothing=learn.run_steer_smoothing(learn.run_dir(run)),
-                              assist_pace=learn.run_assist_pace(learn.run_dir(run)))
-    _, info = learn.run_episode(learn.load_policy(run), cfg, hidden=learn._run_hidden(learn.run_dir(run)))
-    return name, info
+    return name, learn.drive_run(learn.run_dir(run), name, laps)
 
 
 def drive(run: str, laps: int = 3, workers: int = 1, names=None, log=print) -> list:
@@ -145,6 +142,7 @@ def drive(run: str, laps: int = 3, workers: int = 1, names=None, log=print) -> l
 
 
 def main(argv=None):
+    """Command line: list the calendar or drive a run's best driver round it (see the module docstring)."""
     ap = argparse.ArgumentParser(prog="python -m carsim.f1_calendar", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

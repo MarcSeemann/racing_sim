@@ -289,6 +289,7 @@ class Conditions:
             self._last_bin = b
 
     def summary(self) -> dict:
+        """Current conditions in one dict (time, air/track temperature, rain, water on/off the line, rubber grip)."""
         return {"t": self.t, "air_temp": self.now.air_temp_c, "track_temp": self.track_temp,
                 "rain": self.now.rain_mm_h, "water_line_mm": float(self.water.mean()),
                 "water_off_line_mm": self._off_line,

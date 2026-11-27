@@ -35,6 +35,7 @@ def scenario_from(a) -> Scenario:
 
 
 def main(argv=None):
+    """Command line: lap, stint, whatif or compare (see the module docstring)."""
     ap = argparse.ArgumentParser(prog="python -m carsim", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

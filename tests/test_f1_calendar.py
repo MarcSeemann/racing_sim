@@ -26,7 +26,7 @@ def test_every_circuit_loads_with_its_real_length_width_and_direction(c):
     tr = get_track("f1:" + c.key)
     assert tr.length == pytest.approx(c.length_m, rel=0.012)  # all within 1.2 % of the official length
     w = tr.width_left + tr.width_right
-    assert 7.0 < w.min() and w.max() < 30.0
+    assert w.min() > 7.0 and w.max() < 30.0
     assert np.all(tr.width_left > 2.5) and np.all(tr.width_right > 2.5)
     st = track_stats(tr)
     assert 5.0 < st["min_radius_m"] < 40.0  # real hairpins, no kinks tighter than a few metres

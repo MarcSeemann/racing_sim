@@ -157,6 +157,28 @@ def _clear_of_itself(tr: Track, runoff: float) -> bool:
     return not np.any(far & (d < req))
 
 
+def _mirrored(segs):
+    """The same layout driven the other way round (every bend turns the other way): a clockwise circuit."""
+    return [(g[0], g[1], -g[2]) if g[0] == "arc" else (g[0], g[1], -g[2], -g[3]) if g[0] == "clothoid" else g
+            for g in segs]
+
+
+def _with_varied_width(rng, cfg, tr: Track) -> Track | None:
+    """`tr` with a random nominal width from cfg.width, each side wandering by up to cfg.width_variation, or
+    None if two parts of the lap then come closer than the tarmac plus cfg.runoff (overlapping circuit)."""
+    n = len(tr.s)
+    w = rng.uniform(*cfg.width)
+    wl = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
+    wr = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
+    tr = dataclasses.replace(tr, width_left=wl, width_right=wr, kerb_width=cfg.kerb_width, grade=None, vert_curv=None)
+    return tr if _clear_of_itself(tr, cfg.runoff) else None
+
+
+def _with_heights(tr: Track, z) -> Track:
+    """`tr` with heights z (m, one per sample) round the lap."""
+    return tr.with_elevation(lambda s: float(np.interp(s, tr.s, z, period=tr.length)))
+
+
 def random_track(seed: int, cfg: TrackGenConfig | None = None, name: str | None = None,
                  elevation: float | None = None, max_tries: int = 500) -> Track:
     """A random closed circuit, the same one for the same seed (and config)."""
@@ -168,26 +190,19 @@ def random_track(seed: int, cfg: TrackGenConfig | None = None, name: str | None 
         segs = _segments(rng, cfg)
         if segs is None:
             continue
-        clockwise = rng.random() < 0.5
-        if clockwise:
-            segs = [(s[0], s[1], -s[2]) if s[0] == "arc" else s for s in segs]
+        if rng.random() < 0.5:
+            segs = _mirrored(segs)
         segs = _start_on_main_straight(segs)
         try:
             tr = Track.from_segments(name or f"Random {seed}", segs, width=12.0)
         except ValueError:
             continue
-        n = len(tr.s)
-        w = rng.uniform(*cfg.width)
-        wl = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
-        wr = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
-        tr = dataclasses.replace(tr, width_left=wl, width_right=wr, kerb_width=cfg.kerb_width,
-                                 grade=None, vert_curv=None)
-        if not _clear_of_itself(tr, cfg.runoff):
+        tr = _with_varied_width(rng, cfg, tr)
+        if tr is None:
             continue
         if cfg.elevation > 0:
-            z = _smooth_periodic(rng, n, cfg.elevation, modes=(1, 2, 3))
-            z -= z[0]
-            tr = tr.with_elevation(lambda s, z=z, L=tr.length: float(np.interp(s, tr.s, z, period=L)))
+            z = _smooth_periodic(rng, len(tr.s), cfg.elevation, modes=(1, 2, 3))
+            tr = _with_heights(tr, z - z[0])
         return tr
     raise RuntimeError(f"no valid circuit for seed {seed} after {max_tries} tries")
 
@@ -505,16 +520,18 @@ def _terrain(rng, cfg, tr):
     return z - z[0]
 
 
-def _varied(seed, cfg, name, street):
+def _varied(seed, cfg, name):
+    """A mixed or street circuit (cfg: MixedConfig or STREET), the same one for the same seed: corner complexes
+    and straights (_mixed_segments), either way round, varied width, terrain. `tr.corner_kinds` lists the kind
+    of every corner complex, in order. Street walls come from the name (runoff.is_street)."""
     rng = np.random.default_rng(seed)
     for _ in range(800):
         got = _mixed_segments(rng, cfg)
         if got is None:
             continue
         segs, kinds = got
-        if rng.random() < 0.5:  # clockwise
-            segs = [(g[0], g[1], -g[2]) if g[0] == "arc" else
-                    (g[0], g[1], -g[2], -g[3]) if g[0] == "clothoid" else g for g in segs]
+        if rng.random() < 0.5:
+            segs = _mirrored(segs)
         segs = _start_on_main_straight(segs)
         try:
             tr = Track.from_segments(name, segs, width=12.0)
@@ -522,16 +539,10 @@ def _varied(seed, cfg, name, street):
             continue
         if np.abs(tr.curvature).max() > 1 / cfg.r_min + 1e-6:
             continue
-        n = len(tr.s)
-        w = rng.uniform(*cfg.width)
-        wl = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
-        wr = np.maximum(w / 2 + _smooth_periodic(rng, n, cfg.width_variation), cfg.min_half_width)
-        tr = dataclasses.replace(tr, width_left=wl, width_right=wr, kerb_width=cfg.kerb_width,
-                                 grade=None, vert_curv=None)
-        if not _clear_of_itself(tr, cfg.runoff):
+        tr = _with_varied_width(rng, cfg, tr)
+        if tr is None:
             continue
-        z = _terrain(rng, cfg, tr)
-        tr = tr.with_elevation(lambda s, z=z, t=tr: float(np.interp(s, t.s, z, period=t.length)))
+        tr = _with_heights(tr, _terrain(rng, cfg, tr))
         tr.corner_kinds = kinds
         return tr
     raise RuntimeError(f"no valid circuit for seed {seed}")
@@ -539,9 +550,9 @@ def _varied(seed, cfg, name, street):
 
 def mixed_track(seed: int) -> Track:
     """A varied circuit (MixedConfig): corner complexes, spirals, esses, hills; the same for the same seed."""
-    return _varied(seed, MixedConfig(), f"Mixed {seed}", street=False)
+    return _varied(seed, MixedConfig(), f"Mixed {seed}")
 
 
 def street_track(seed: int) -> Track:
     """A street-style varied circuit (STREET): narrower, slower corners; walls close by (carsim.runoff)."""
-    return _varied(seed, STREET, f"Street {seed}", street=True)
+    return _varied(seed, STREET, f"Street {seed}")

@@ -2,13 +2,12 @@
 import json
 import re
 
-import numpy as np
 import pytest
 
 from carsim.__main__ import main as cli, parse_change
 from carsim.compare import LiveDelta
 from carsim.track import short_circuit
-from carsim.whatif import PRESETS, Scenario, apply_change, results_table, run_scenario, run_study
+from carsim.whatif import PRESETS, Scenario, apply_change, results_table, run_study
 
 
 def test_parse_change_operators():

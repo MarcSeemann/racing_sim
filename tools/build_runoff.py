@@ -282,6 +282,8 @@ def profiles(track, shapes_track, street: bool):
 
 
 def build_one(c, src: Path, check: bool, log=print):
+    """Run-off of one circuit (c: f1_calendar.Circuit) from its OpenStreetMap shapes: grass, gravel, walls
+    either side, saved as data/tracks/runoff/<key>.npz (check: compare only, write nothing)."""
     track = _get_track(f"f1:{c.key}")
     local, R, t = place(track, c, src)
     sh = shapes_of(json.loads((src / "osm" / f"{c.geo}.osm.json").read_text()))
@@ -304,6 +306,7 @@ def build_one(c, src: Path, check: bool, log=print):
 
 
 def main():
+    """Command line (see the module docstring)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sources", type=Path, required=True)
     ap.add_argument("--download", action="store_true")

@@ -5,7 +5,6 @@ import pytest
 from carsim import Car2D, CarParams, Inputs, race_car, run, run_laps
 from carsim.conditions import Conditions, Weather
 from carsim.drivers import FullThrottleDriver, LapDriver
-from carsim.params import G
 from carsim.powertrain import RPM_TO_RADS
 from carsim.track import short_circuit
 

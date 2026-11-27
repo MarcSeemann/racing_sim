@@ -16,7 +16,6 @@ Paths start with `car.` (CarParams), `weather.` (every WeatherPoint), `surface.`
     print(results_table(results))
 """
 import copy
-import dataclasses
 import math
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field

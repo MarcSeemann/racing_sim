@@ -29,7 +29,7 @@ from .conditions import Conditions, Weather
 from .drivers import LapDriver
 from .dynamics import Car2D
 from .inputs import DeviceState, HumanDriver
-from .circuits import TRACKS, get_track, track_arg
+from .circuits import get_track, track_arg
 from .params import race_car
 
 DT = 0.001
@@ -75,6 +75,8 @@ class Session:
         self.reset(full=True)
 
     def reset(self, full=False):
+        """full: a new car, conditions and driver at the start line. Otherwise (after a crash) the car is put
+        back on the centreline nearest to it, pointing along the track, at rest."""
         if full:
             self.cond = Conditions(self.track, WEATHER[self.weather_name](), cars_on_track=20, rubber=2e6)
             self.car = Car2D(race_car(self.fuel), conditions=self.cond, compound=self.compound)
@@ -108,6 +110,7 @@ class Session:
         self.car.settle()
 
     def step(self, n: int):
+        """Simulate n steps of DT, counting laps (lap time, best lap) and the live gap to the best lap."""
         s = self.car.state
         for _ in range(n):
             inp = self.driver(s, self.car)
@@ -141,6 +144,8 @@ class Session:
                 "ai": self.ai or self.learned, "learned": self.learned, **surface_message(tr)}
 
     def state_message(self) -> dict:
+        """The car's state for the 3D viewer (one JSON message per frame): position and body attitude, speed,
+        gear, pedals, wheel angles, lap times, tyres, fuel, weather, energy store."""
         s, row, c, tr = self.car.state, self.row or {}, self.car.p.chassis, self.track
         i = self.cond.i
         hf, hr = s.hf, s.hr
@@ -194,6 +199,8 @@ def _send(conn, msg):
 
 
 def _run_client(session, conn, max_seconds=None):
+    """Serve one viewer connection: send the track, then simulate in real time, sending the state every
+    frame and applying the viewer's commands (keys, reset, ...) until it disconnects or max_seconds pass."""
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.setblocking(False)
     sel = selectors.DefaultSelector()
@@ -257,6 +264,7 @@ def _run_client(session, conn, max_seconds=None):
 
 
 def main(argv=None):
+    """Start the 3D viewer's simulation server (options: --help)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--track", type=track_arg, default="test", help="short, test, hill, monza or random:<seed>")
     ap.add_argument("--weather", choices=WEATHER, default="dry")

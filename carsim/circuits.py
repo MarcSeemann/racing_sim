@@ -113,6 +113,8 @@ def get_track(name: str, runoff: bool = True) -> Track:
 
 
 def _get_track(name: str) -> Track:
+    """Build a track from its name: f1:<key> (2026 calendar), power:/mixed:/street:/random:<seed> (generated
+    training circuits), or one of the NAMED test circuits. Uncached; get_track caches it."""
     if name.startswith("f1:"):
         from . import f1_calendar
         return f1_calendar.load(name[3:])

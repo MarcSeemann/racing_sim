@@ -19,6 +19,8 @@ is). Corners are found once per circuit (`corners`) and cached on the Track obje
 """
 import numpy as np
 
+from .track import circular_mean
+
 HORIZON_S = 5.0  # s: how far ahead the driver looks, in time at the current speed
 HORIZON_MIN_M = 60.0  # m: even when slow it looks at least this far
 HORIZON_MAX_M = 550.0  # m
@@ -52,22 +54,13 @@ class _View:
                             if len(starts) else None)
 
 
-def _smooth(a, n):
-    """Moving average over n samples, round the lap (surveyed curvature is noisy)."""
-    if n <= 1:
-        return a
-    pad = np.concatenate([a[-n:], a, a[:n]])
-    out = np.convolve(pad, np.ones(n) / n, mode="same")
-    return out[n:-n]
-
-
 def corners(track, k=None, ds=None) -> list:
     """Significant corners round the lap: list of dicts with start/end (sample index), peak (signed
     curvature, 1/m), length (m), width (narrowest, m), grade (mean). Chicanes count as one corner."""
     k = np.asarray(track.curvature if k is None else k, float)
     n = len(k)
     ds = track.length / n if ds is None else ds
-    tight = _smooth(np.abs(k), max(int(round(9 / ds)), 1)) > 1.0 / CORNER_RADIUS_M
+    tight = circular_mean(np.abs(k), max(int(round(9 / ds)), 1)) > 1.0 / CORNER_RADIUS_M
     if not tight.any():
         return []
     if tight.all():

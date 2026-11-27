@@ -29,8 +29,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_f1_2026 import R_EARTH, SOURCES, align, gauss_closed, geo_line  # noqa: E402
+from build_f1_2026 import R_EARTH, SOURCES, align, geo_line  # noqa: E402
 from carsim.f1_calendar import CALENDAR, DATA  # noqa: E402
+from carsim.track import circular_gaussian  # noqa: E402
 
 API = "https://api.opentopodata.org/v1/eudem25m,srtm30m?locations={}"
 SAMPLE_M = 10.0  # m between height lookups
@@ -118,10 +119,12 @@ def profile(track, z_samples, s_samples):
     z_samples = median_filter(z_samples, size=max(int(round(MEDIAN_M / step)) | 1, 1), mode="wrap")
     z = np.interp(track.s, s_samples, z_samples, period=L)
     ds = L / len(track.s)
-    return gauss_closed(z, SIGMA_M / ds)
+    return circular_gaussian(z, SIGMA_M / ds)
 
 
 def build(src: Path, download: bool, check: bool, only=None, log=print):
+    """Height profile of every calendar circuit (or the keys in `only`) from the elevation source, smoothed,
+    written into the circuit's CSV (check: compare only, write nothing)."""
     from carsim.f1_calendar import load
     OUT.mkdir(parents=True, exist_ok=True)
     rows = []

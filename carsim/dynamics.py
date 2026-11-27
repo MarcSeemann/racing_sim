@@ -365,13 +365,12 @@ class Car2D:
         s.hf, s.hr = max(hf, 0.0), max(hr, 0.0)
         return ft, pf + pr
 
-    # ---- one fixed step --------------------------------------------------
-    def step(self, inp, dt: float, row: bool = True) -> dict | None:
-        """Advance the car by dt. row=False skips building the telemetry row (training, speed)."""
-        s, p, c, env, tp = self.state, self.p, self.p.chassis, self.env, self.p.tyres
-        rad = c.wheel_radius
-        dynamic = c.suspension == "dynamic"
-
+    # ---- parts of one step ---------------------------------------------------------------------------
+    def _actuators(self, inp, dt: float):
+        """Gear change (refused if it would over-rev the engine) and the driver's commands through the
+        actuators: steering, throttle and brake move at most their rate limits per step. Returns the
+        commanded (steer, throttle, brake), clamped to their ranges; the state holds the actual ones."""
+        s, p, c = self.state, self.p, self.p.chassis
         if inp.gear is not None and inp.gear != s.gear and 0 <= inp.gear <= len(p.gearbox.ratios):
             ok = True
             if c.overrev_protection and 0 < inp.gear < s.gear:
@@ -391,17 +390,20 @@ class Car2D:
             s.brake += max(-c.brake_rate_down * dt, min(c.brake_rate_up * dt, brk_t - s.brake))
         else:
             s.steer, s.throttle, s.brake = target, thr_t, brk_t
-        steer, throttle = s.steer, s.throttle
+        return target, thr_t, brk_t
 
-        # Track and weather under the car.
-        cond = self.cond
+    def _ground(self, dynamic: bool):
+        """Track and weather under the car: per wheel the surface (track, kerb, grass, gravel, barrier...), its
+        water depth, its grip and (dynamic suspension) the road height; the floor's road height front and rear.
+        Also updates the slope, wind and temperatures. Without conditions: dry, flat track everywhere."""
+        s, cond, env = self.state, self.cond, self.env
         surf = ["track"] * 4
         depth = [0.0] * 4
         surf_grip = [self.compound.dry_grip] * 4
         road = [0.0] * 4
         floor = (0.0, 0.0)
-        cos_p, sin_p = math.cos(s.psi), math.sin(s.psi)
         if cond is not None:
+            cos_p, sin_p = math.cos(s.psi), math.sin(s.psi)
             tr = cond.track
             ic = cond.locate(s.x, s.y)
             self._vert = cond.vertical(ic)
@@ -415,7 +417,7 @@ class Car2D:
                 px, py = self.pos[i]
                 xw = s.x + px * cos_p - py * sin_p
                 yw = s.y + px * sin_p + py * cos_p
-                ds_w = (xw - x_c) * hc + (yw - y_c) * sc
+                ds_w = (xw - x_c) * hc + (yw - y_c) * sc  # the wheel along and across the track
                 off = -(xw - x_c) * sc + (yw - y_c) * hc
                 hint = (ic + int(round(ds_w / ds_mean))) % n_pts
                 surf_grip[i], depth[i], surf[i] = cond.wheel_surface(s_c + ds_w, off, self.compound, s.vx, hint)
@@ -428,6 +430,63 @@ class Car2D:
                          cond.road_height(s_c + ds_c - self.b, off_c, True))
         self.surface_grip = surf_grip  # what the driver feels through the seat (kerbs, grass, green track)
         self.surfaces = surf  # what each wheel is on: track, kerb, grass, asphalt, gravel, barrier
+        return surf, depth, surf_grip, road, floor
+
+    def _brake_torques(self, inp, drive, dt: float):
+        """Friction brake torque per wheel (the driver's bias dial applied, hot or cold discs grip less) and the
+        MGU-K harvest under braking: brake-by-wire swaps rear friction braking for regeneration, which acts
+        through the drive shafts (taken from `drive`, changed in place). Returns (torques, harvest power W)."""
+        s, c, e, bk = self.state, self.p.chassis, self.p.ers, self.p.brakes
+        brake, rad = s.brake, c.wheel_radius
+        dial = min(max(float(getattr(inp, "brake_bias_delta", 0.0)), -0.1), 0.1)  # the driver's bias dial
+        bias = min(max(c.brake_front_bias + dial, 0.0), 1.0)
+        bf = brake * c.max_brake_force * bias * rad / 2
+        br = brake * c.max_brake_force * (1 - bias) * rad / 2
+        tbrake = [bf, bf, br, br]
+        if bk.thermal:
+            tbrake = [tb * brake_friction(bk, tt) for tb, tt in zip(tbrake, s.brake_temp)]
+        p_harvest = 0.0
+        if e.enabled and brake > 0 and s.vx > e.min_harvest_speed and s.gear > 0 and self.ers_energy < e.store:
+            w_r = max(0.5 * (s.w[2] + s.w[3]), 1.0)
+            t_regen = min(e.harvest_power / w_r, tbrake[2] + tbrake[3])
+            tbrake[2] -= t_regen / 2
+            tbrake[3] -= t_regen / 2
+            drive[2] -= t_regen / 2
+            drive[3] -= t_regen / 2
+            p_harvest = t_regen * w_r
+            self.ers_energy = min(self.ers_energy + p_harvest * e.harvest_efficiency * dt, e.store)
+        return tbrake, p_harvest
+
+    def _heat(self, dt: float, loads, p_slide, p_brake, depth, surf):
+        """Tyre temperatures (sliding heats, water and grass cool, the surface picks up dirt) and brake disc
+        temperatures (braking power in, air cooling that grows with speed)."""
+        s, env, cond, bk = self.state, self.env, self.cond, self.p.brakes
+        if self.p.tyre_thermals:
+            for i in range(4):
+                wet = cond.sp.water_cooling * depth[i] * math.sqrt(s.speed) if cond is not None else 0.0
+                if cond is not None:
+                    if surf[i] in ("grass", "gravel"):
+                        wet += self.thermal.offtrack_cooling
+                    thermal.roll_surface(self.thermal, s.tyres[i], surf[i], abs(s.speed) * dt)
+                thermal.update(self.thermal, s.tyres[i], p_slide[i], loads[i], s.speed,
+                               env.air_temp_c, env.track_temp_c, dt, wet)
+        if bk.thermal:
+            h = bk.h_base + bk.h_per_ms * s.speed
+            for i in range(4):
+                tt = s.brake_temp[i]
+                s.brake_temp[i] = tt + dt * (bk.heat_share * p_brake[i] - h * (tt - env.air_temp_c)) / bk.heat_capacity
+
+    # ---- one fixed step --------------------------------------------------
+    def step(self, inp, dt: float, row: bool = True) -> dict | None:
+        """Advance the car by dt. row=False skips building the telemetry row (training, speed)."""
+        s, p, c, env, tp = self.state, self.p, self.p.chassis, self.env, self.p.tyres
+        rad = c.wheel_radius
+        dynamic = c.suspension == "dynamic"
+
+        target, thr_t, brk_t = self._actuators(inp, dt)
+        steer, throttle = s.steer, s.throttle
+        cond = self.cond
+        surf, depth, surf_grip, road, floor = self._ground(dynamic)
         road_dot = [(road[i] - s.road[i]) / dt for i in range(4)]
         s.road = road
 
@@ -526,25 +585,7 @@ class Car2D:
         drive = [0.0, 0.0, t_axle / 2 - lock, t_axle / 2 + lock]
 
         brake = s.brake
-        dial = min(max(float(getattr(inp, "brake_bias_delta", 0.0)), -0.1), 0.1)  # the driver's bias dial
-        bias = min(max(c.brake_front_bias + dial, 0.0), 1.0)
-        bf = brake * c.max_brake_force * bias * rad / 2
-        br = brake * c.max_brake_force * (1 - bias) * rad / 2
-        tbrake = [bf, bf, br, br]
-        bk = p.brakes
-        if bk.thermal:
-            tbrake = [tb * brake_friction(bk, tt) for tb, tt in zip(tbrake, s.brake_temp)]
-        # MGU-K harvest under braking: brake-by-wire swaps rear friction braking for regeneration.
-        p_harvest = 0.0
-        if e.enabled and brake > 0 and s.vx > e.min_harvest_speed and s.gear > 0 and self.ers_energy < e.store:
-            w_r = max(0.5 * (s.w[2] + s.w[3]), 1.0)
-            t_regen = min(e.harvest_power / w_r, tbrake[2] + tbrake[3])
-            tbrake[2] -= t_regen / 2
-            tbrake[3] -= t_regen / 2
-            drive[2] -= t_regen / 2
-            drive[3] -= t_regen / 2
-            p_harvest = t_regen * w_r
-            self.ers_energy = min(self.ers_energy + p_harvest * e.harvest_efficiency * dt, e.store)
+        tbrake, p_harvest = self._brake_torques(inp, drive, dt)
         p_brake = [0.0] * 4
         relax = c.relaxation_length
         tc = TyreConsts(tp)
@@ -664,20 +705,7 @@ class Car2D:
             s.hf += k * (hf - s.hf)
             s.hr += k * (hr - s.hr)
         s.fz = loads
-        if p.tyre_thermals:
-            for i in range(4):
-                wet = cond.sp.water_cooling * depth[i] * math.sqrt(s.speed) if cond is not None else 0.0
-                if cond is not None:
-                    if surf[i] in ("grass", "gravel"):
-                        wet += self.thermal.offtrack_cooling
-                    thermal.roll_surface(self.thermal, s.tyres[i], surf[i], abs(s.speed) * dt)
-                thermal.update(self.thermal, s.tyres[i], p_slide[i], loads[i], s.speed,
-                               env.air_temp_c, env.track_temp_c, dt, wet)
-        if bk.thermal:
-            h = bk.h_base + bk.h_per_ms * s.speed
-            for i in range(4):
-                tt = s.brake_temp[i]
-                s.brake_temp[i] = tt + dt * (bk.heat_share * p_brake[i] - h * (tt - env.air_temp_c)) / bk.heat_capacity
+        self._heat(dt, loads, p_slide, p_brake, depth, surf)
         if cond is not None:
             cond.update(dt, float(cond.track.s[cond.i]), sum(p_slide))
         s.t += dt

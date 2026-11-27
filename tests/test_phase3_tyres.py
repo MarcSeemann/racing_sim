@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from carsim import CarParams, Environment, Inputs, LongitudinalCar, run
+from carsim import CarParams, Environment, LongitudinalCar, run
 from carsim.drivers import BrakeFromSpeedDriver, FullThrottleDriver, ThresholdBrakeDriver
 from carsim.tyres import TyreParams, combined, fx_pure, fy_pure
 

@@ -232,6 +232,9 @@ class LapDriver:
         self._profile_grip = tyre_grip
 
     def _traction_cap(self, s, car) -> float:
+        """Highest throttle (0-1) that keeps full-throttle drive force within `traction_share` of what the
+        rear tyres can grip (weight + downforce on them x friction), so the scripted driver does not spin
+        the wheels on low grip. No cap when the grip is high (>= 0.9 of nominal)."""
         from .params import G
         from .powertrain import RPM_TO_RADS, full_throttle_torque, overall_ratio
         p, tp = car.p, car.p.tyres
