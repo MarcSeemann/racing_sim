@@ -132,9 +132,11 @@ def real_laps(year: int, key: str, log=print) -> list:
     return rows
 
 
-def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, log=print) -> list:
+def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, adaptive: bool | None = None,
+              compound: str = "slick", log=print) -> list:
     """A trained driver (run folder `run`: its best driver, as it was trained to drive) drives `laps` laps of
-    f1:<key> from the line with `fuel_kg` on board, tyres from the blankets; one row per lap."""
+    f1:<key> from the line with `fuel_kg` on board, tyres from the blankets; one row per lap. adaptive: force the
+    adaptive guide on or off (None: as the run was trained)."""
     from carsim import learn
     from carsim.dynamics import WHEELS
     name = f"f1:{key}"
@@ -143,9 +145,12 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, lo
     theta = learn.adapt_theta(np.load(run / "policy.npy"), hidden, learn._saved_obs_names(run))[0]
     policy = learn.Policy(learn.N_OBS, hidden, theta=theta)
     cfg = learn.EpisodeConfig(track=name, laps=laps, max_time=laps * 400.0, fuel_kg=fuel_kg,
-                              assist_pace=learn.run_assist_pace(run), steer_smoothing=learn.run_steer_smoothing(run))
+                              assist_pace=learn.run_assist_pace(run), steer_smoothing=learn.run_steer_smoothing(run),
+                              adaptive_guide=learn.run_adaptive_guide(run) if adaptive is None else adaptive,
+                              compound=compound)
     car = learn.make_car(track, cfg, 0)
     car.assist_pace, car.steer_smoothing, car.offtrack_time = cfg.assist_pace, cfg.steer_smoothing, 0.0
+    car.adaptive_guide = cfg.adaptive_guide
     s = car.state
     s.x, s.y, s.psi = float(track.x[0]), float(track.y[0]), float(track.heading[0])
     car.set_speed(cfg.start_speed)
@@ -160,8 +165,8 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, lo
         i = track.nearest(s.x, s.y, i)
         if track.s[i] - last_s < -track.length / 2:  # crossed the line
             ty = s.tyres
-            rows.append({"circuit": key, "lap": len(rows) + 1, "lap_s": round(s.t - lap_start, 3),
-                         "fuel_kg": round(car.fuel, 2),
+            rows.append({"circuit": key, "compound": compound, "lap": len(rows) + 1, "lap_s": round(s.t - lap_start, 3),
+                         "fuel_kg": round(car.fuel, 2), "guide_grip": round(getattr(car, "_guide_grip", 1.0), 3),
                          "lap_s_fuel_corr": round(s.t - lap_start - FUEL_S_PER_KG * car.fuel, 3),
                          **{f"tsurf_{n}": round(ty[k].t_surface, 1) for k, n in enumerate(WHEELS)},
                          **{f"tcore_{n}": round(ty[k].t_core, 1) for k, n in enumerate(WHEELS)},
@@ -196,11 +201,13 @@ def main(argv=None):
     ap.add_argument("--year", type=int, default=2025)
     ap.add_argument("--laps", type=int, default=30)
     ap.add_argument("--run", type=Path, default=Path("cluster_runs/r-a100"), help="sim: the driver's run folder")
+    ap.add_argument("--adaptive-guide", action="store_true", help="sim: force the adaptive guide on")
+    ap.add_argument("--compound", default="slick", help="sim: tyre compound (C1-C6, intermediate, wet, slick)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
     rows = []
     for key in (k.strip() for k in a.keys.split(",")):
-        rows += real_laps(a.year, key) if a.cmd == "real" else sim_stint(key, a.laps, a.run)
+        rows += real_laps(a.year, key) if a.cmd == "real" else sim_stint(key, a.laps, a.run, adaptive=True if a.adaptive_guide else None, compound=a.compound)
     _write(rows, a.out)
 
 

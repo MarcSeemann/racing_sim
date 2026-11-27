@@ -41,8 +41,27 @@ class Compound:
     wear_factor: float  # wear multiplier on a dry track (soft wet rubber wears fast)
 
 
+# Pirelli's dry compounds C1 (hardest) to C6 (softest), 2025 range. dry_grip from Pirelli's own estimates of the
+# lap-time gap between compounds at 2025 weekends (practice data and simulations, from their press releases):
+#   Barcelona  C1->C2 0.9-1.0 s, C2->C3 0.6-0.7 s  (Pirelli's Spanish GP practice report, press.pirelli.com, May 2025)
+#   Austin     C1->C3 0.9 s,     C3->C4 0.5 s      (Pirelli practice report, press.pirelli.com, Oct 2025)
+#   Monza      C3->C4 0.2 s,     C4->C5 0.4-0.5 s  https://press.pirelli.com/excitement-in-prospect-at-monza/
+#   Hungary    C4->C5 0.8 s     https://press.pirelli.com/ferrari-fastest-on-friday-in-hungary-best-on-both-soft-and-medium/
+#   Mexico     C4->C5 0.8 s     https://press.pirelli.com/leclerc-the-friday-benchmark-in-mexico-on-medium-and-soft/
+# As shares of the lap: C1->C2 ~0.9 %, C2->C3 ~0.7 %, C3->C4 ~0.4 %, C4->C5 ~0.9 % (means over those weekends);
+# C5->C6 no published figure: 0.5 % [EST]. Our lap model loses ~4.5 % of lap time for 10 % less grip
+# (lapsim, Bahrain), so grip relative to C3: C1 0.965, C2 0.985, C3 1, C4 1.009, C5 1.029, C6 1.040.
+# Scaled so the softest compound of each 2025 qualifying (C3 x4, C4 x6, C5 x10, C6 x3), on average, has the grip
+# of "slick", the compound the car's grip was calibrated with against the 2025 pole laps (docs/calibration).
+# wear_factor and t_opt of C1-C6: still the slick's [EST]; fitted against real stints next (notebooks/LOG.md).
 COMPOUNDS = {
-    "slick": Compound("slick", 1.00, 0.62, 0.25, 50.0, 100.0, 1.0),  # [EST]
+    "C1": Compound("C1", 0.946, 0.62, 0.25, 50.0, 100.0, 1.0),
+    "C2": Compound("C2", 0.966, 0.62, 0.25, 50.0, 100.0, 1.0),
+    "C3": Compound("C3", 0.980, 0.62, 0.25, 50.0, 100.0, 1.0),
+    "C4": Compound("C4", 0.989, 0.62, 0.25, 50.0, 100.0, 1.0),
+    "C5": Compound("C5", 1.009, 0.62, 0.25, 50.0, 100.0, 1.0),
+    "C6": Compound("C6", 1.019, 0.62, 0.25, 50.0, 100.0, 1.0),
+    "slick": Compound("slick", 1.00, 0.62, 0.25, 50.0, 100.0, 1.0),  # [EST] the calibrated reference (see above)
     "intermediate": Compound("intermediate", 0.90, 0.30, 0.6, 75.0, 80.0, 2.0),  # [EST]
     "wet": Compound("wet", 0.82, 0.18, 1.2, 100.0, 65.0, 3.0),  # [EST]
 }
