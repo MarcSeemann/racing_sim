@@ -1208,10 +1208,10 @@ def main(argv=None):
                         "also adds power:0 and power:1 to the held-out circuits")
     t.add_argument("--mixed-share", type=float, default=0.0,
                    help="with --track random: share of new circuits that are varied mixed:<seed> ones (corner "
-                        "complexes, spirals, esses, hills); also adds mixed:0 and mixed:1 to the held-out circuits")
+                        "complexes, spirals, esses, hills); also adds mixed:0, mixed:1 and mixed:2 to the held-out circuits")
     t.add_argument("--street-share", type=float, default=0.0,
                    help="with --track random: share of new circuits that are street:<seed> ones (walls close by); "
-                        "also adds street:0 to the held-out circuits")
+                        "also adds street:0 and street:1 to the held-out circuits")
     t.add_argument("--fast-corner-share", type=float, default=0.0,
                    help="share of random starts flat out into a corner at the end of a long straight")
     t.add_argument("--steer-penalty", type=float, default=0.0,
@@ -1283,7 +1283,8 @@ def main(argv=None):
         ep = EpisodeConfig(track=a.track, laps=a.laps, max_time=a.max_time or longest,
                            realistic=not a.legacy_car, car=a.car)
         validation = TrainConfig.validation + (("power:0", "power:1") if a.power_share > 0 else ()) \
-            + (("mixed:0", "mixed:1") if a.mixed_share > 0 else ()) + (("street:0",) if a.street_share > 0 else ())
+            + (("mixed:0", "mixed:1", "mixed:2") if a.mixed_share > 0 else ()) \
+            + (("street:0", "street:1") if a.street_share > 0 else ())
         if a.power_share + a.mixed_share + a.street_share > 1.0:
             ap.error("--power-share + --mixed-share + --street-share must not exceed 1")
         cfg = TrainConfig(track=tracks[0] if tracks else a.track, tracks=tracks, population=a.population, seed=a.seed,
