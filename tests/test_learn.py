@@ -368,3 +368,17 @@ def test_assist_pace_is_saved_with_the_run_and_a_fresh_assisted_driver_starts_wi
     train(TrainConfig(track="short", name="faster", population=2, starts=1, laps=1, assist_pace=0.95),
           workers=1, generations=1, init_from="short", log=lambda *a: None)  # another pace: still corrections
     assert learn.run_driver(tmp_path / "faster")["assist_pace"] == 0.95
+
+
+def test_unsaturate_push_brings_a_saturated_push_back_into_range():
+    """A driver whose push output sits at -1 reads ~PUSH_START after the reset; the other outputs are unchanged."""
+    pol = learn.Policy(learn.N_OBS, (32, 32)).init_random(np.random.default_rng(0))
+    j = learn.ACTION_NAMES.index("pedal")
+    th = pol.theta.copy()
+    th[-learn.N_ACT + j] = -20.0  # saturated push bias
+    obs = np.random.default_rng(1).standard_normal(learn.N_OBS) * 0.3
+    before = learn.Policy(learn.N_OBS, (32, 32), theta=th).act(obs)
+    assert before[j] < -0.999
+    after = learn.Policy(learn.N_OBS, (32, 32), theta=learn.unsaturate_push(th)).act(obs)
+    assert after[j] == pytest.approx(learn.PUSH_START, abs=0.15)
+    assert np.allclose(np.delete(after, j), np.delete(before, j))

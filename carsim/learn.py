@@ -167,6 +167,30 @@ class Policy:
         return x
 
 
+# [DESIGN, tested] the push a corner-pace driver starts from: 94 % pace in corners. Starts from -0.9 to -0.4 finish
+# the same circuits, -0.4 2 % faster (notebooks/cache/corner_pace_2026-11-28/push_start.csv).
+PUSH_START = -0.4
+PUSH_GAIN = 0.1  # [DESIGN] unsaturate_push: what is left of the old weights into the push output
+
+
+def unsaturate_push(theta, hidden=(32, 32), start: float = PUSH_START, gain: float = PUSH_GAIN):
+    """theta with the push output (ACTION_NAMES "pedal") brought back into tanh's working range.
+
+    Assisted drivers trained without corner_pace hold the push at -1 almost everywhere: its tanh is saturated, so
+    the small weight perturbations of training no longer change it and the pace per corner cannot be learned. The
+    output's incoming weights are scaled by `gain` (it keeps a little of what it knew) and its bias set so it reads
+    about `start`."""
+    pol = Policy(N_OBS, hidden)
+    th = np.asarray(theta, float).copy()
+    h, j = pol.shapes[-2][0], ACTION_NAMES.index("pedal")
+    w0 = pol.size - h * N_ACT - N_ACT  # start of the output layer's weights (then its biases)
+    W = th[w0:w0 + h * N_ACT].reshape(h, N_ACT)
+    W[:, j] *= gain
+    th[w0:w0 + h * N_ACT] = W.ravel()
+    th[w0 + h * N_ACT + j] = math.atanh(start)
+    return th
+
+
 def migrate_theta(theta, old_names, new_names=None, hidden=(32, 32)):
     """Map network weights trained on observation layout old_names onto new_names (and from fewer
     controls onto ACTION_NAMES).
@@ -945,6 +969,9 @@ def _load_start(out: Path, cfg: TrainConfig, policy, adam, log, init_from: str |
     if init_from:
         src = run_dir(init_from)
         theta, _ = adapt_theta(np.load(src / "policy.npy"), cfg.hidden, _saved_obs_names(src))
+        if cfg.corner_pace and not run_driver(src)["corner_pace"]:
+            theta = unsaturate_push(theta, cfg.hidden)
+            log(f"corner pace: push output reset to read ~{PUSH_START} (it was saturated at -1)")
         policy.theta = theta
         log(f"starting {cfg.run_name()} from the driver trained in {src}/")
         return 0, {"theta": theta.copy(), "fitness": -np.inf}
