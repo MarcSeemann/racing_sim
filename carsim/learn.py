@@ -170,7 +170,9 @@ class Policy:
 # [DESIGN, tested] the push a corner-pace driver starts from: 94 % pace in corners. Starts from -0.9 to -0.4 finish
 # the same circuits, -0.4 2 % faster (notebooks/cache/corner_pace_2026-11-28/push_start.csv).
 PUSH_START = -0.4
-PUSH_GAIN = 0.1  # [DESIGN] unsaturate_push: what is left of the old weights into the push output
+# [DESIGN, tested] unsaturate_push: share of the old weights into the push output that is kept. 0.1 kept enough of
+# them to pull the push back to ~-0.85 (cp-push, 28 Nov); 0 starts it exactly at PUSH_START, the same at every corner.
+PUSH_GAIN = 0.0
 
 
 def unsaturate_push(theta, hidden=(32, 32), start: float = PUSH_START, gain: float = PUSH_GAIN):
