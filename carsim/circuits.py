@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from .track import Track, hill_circuit, short_circuit
+from .track import Track, circular_gaussian, hill_circuit, short_circuit
 from .track import test_circuit as long_circuit
 from .trackgen import mixed_track, power_track, random_track, street_track
 
@@ -73,11 +73,17 @@ def with_elevation(track: Track, key: str) -> Track:
         return track
     d = np.loadtxt(f, delimiter=",", comments="#")
     s_m, z_m = d[:, 0], d[:, 1]
-    k = published_scale(key, z_m)
+    # The file's points are OUT_DS apart (tools/build_elevation.py). Joined by straight lines, the grade would jump at
+    # every point and the vertical curvature (what lifts the car over a crest) would be a train of spikes, up to
+    # +-3 g at 270 km/h. A Gaussian as wide as the point spacing rounds off those kinks; the hills themselves were
+    # already smoothed over 30 m when the file was built, so they are unchanged.
+    ds = track.length / len(track.s)
+    z = circular_gaussian(np.interp(track.s, s_m, z_m, period=track.length), float(np.median(np.diff(s_m))) / ds)
+    k = published_scale(key, z)  # after the smoothing, so the range driven is the published one
     if k != 1.0:
-        z_m = z_m.mean() + (z_m - z_m.mean()) * k
-    out = track.with_elevation(lambda s: float(np.interp(s, s_m, z_m, period=track.length)))
-    out.altitude_m = float(z_m.mean())
+        z = z.mean() + (z - z.mean()) * k
+    out = track.with_elevation(lambda s: float(np.interp(s, track.s, z, period=track.length)))
+    out.altitude_m = float(z.mean())
     return out
 
 

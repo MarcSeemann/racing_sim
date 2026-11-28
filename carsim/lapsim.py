@@ -82,9 +82,13 @@ def lap(track, params: CarParams, env: Environment | None = None, fuel_kg: float
     vv, pw, v_rev = wheel_power_curve(p)
     power = lambda v: float(np.interp(v, vv, pw))
     slope = np.sin(np.asarray(track.grade)) if len(track.grade) == len(path.s) else np.zeros(len(path.s))
+    # Vertical curvature (1/m, + dip, - crest) adds v^2 * vc to g, as in the car (Car2D.step): over a fast crest
+    # the car is lighter and has less grip, in a dip more. Per point, like the downforce per v^2.
+    vc = np.asarray(track.vert_curv) if len(track.vert_curv) == len(path.s) else np.zeros(len(path.s))
+    lift = down + vc  # vertical load per kg per v^2 at each point (downforce + road curvature)
 
-    def mu(curve, v2):
-        fz = m * (G + down * v2) / 4
+    def mu(curve, v2, j):
+        fz = m * max(G + lift[j] * v2, 0.0) / 4
         return curve.mu0 * max(1 + tp.load_sensitivity * (fz - tp.nominal_load) / tp.nominal_load, 0.5) * \
             tp.grip_scale * grip
 
@@ -96,31 +100,31 @@ def lap(track, params: CarParams, env: Environment | None = None, fuel_kg: float
         return min(v_rev, float(vv[np.argmin(np.abs(pw / (m * vv) - d * vv * vv))]) if pw.max() > 0 else v_rev)
     v_top = terminal(drag_open if z.any() else drag)
     def mu_arr(curve, v2):
-        fz = m * (G + down * v2) / 4
+        fz = m * np.maximum(G + lift * v2, 0.0) / 4
         return curve.mu0 * np.maximum(1 + tp.load_sensitivity * (fz - tp.nominal_load) / tp.nominal_load,
                                       0.5) * tp.grip_scale * grip
 
     v = np.full(n, v_top)
     for _ in range(60):  # corner speed, all points at once: v^2 k = lat_eff mu(v) (g + down v^2)
-        cap = lat_eff * mu_arr(tp.lateral, v * v) * (G + down * v * v)
+        cap = lat_eff * mu_arr(tp.lateral, v * v) * np.maximum(G + lift * v * v, 0.0)
         with np.errstate(divide="ignore"):
             v_new = np.minimum(np.where(k > 1e-7, np.sqrt(cap / np.maximum(k, 1e-12)), v_top), v_top)
         v = 0.5 * v + 0.5 * v_new
-    lat_cap = lambda x: lat_eff * mu(tp.lateral, x * x) * (G + down * x * x)
-    long_cap = lambda x: long_eff * mu(tp.longitudinal, x * x) * (G + down * x * x)
+    lat_cap = lambda x, j: max(lat_eff * mu(tp.lateral, x * x, j) * (G + lift[j] * x * x), 1e-6)
+    long_cap = lambda x, j: long_eff * mu(tp.longitudinal, x * x, j) * max(G + lift[j] * x * x, 0.0)
     for _ in range(2):  # twice round, so the profile closes on itself
         for j in range(n - 1, -n, -1):  # braking
             a, b = j % n, (j + 1) % n
             vb = v[b]
-            lat = min(vb * vb * k[a] / lat_cap(vb), 1.0)
-            decel = long_cap(vb) * math.sqrt(1 - lat * lat) + drag * vb * vb + G * slope[a]
+            lat = min(vb * vb * k[a] / lat_cap(vb, a), 1.0)
+            decel = long_cap(vb, a) * math.sqrt(1 - lat * lat) + drag * vb * vb + G * slope[a]
             v[a] = min(v[a], math.sqrt(vb * vb + 2 * max(decel, 0.0) * ds[a]))
         for j in range(0, 2 * n):  # acceleration (aero open in the zones)
             a, b = j % n, (j + 1) % n
             va = max(v[a], 3.0)
-            lat = min(va * va * k[a] / lat_cap(va), 1.0)
+            lat = min(va * va * k[a] / lat_cap(va, a), 1.0)
             dn, dr = (down_open, drag_open) if z[a] else (down, drag)
-            trac = mu(tp.longitudinal, va * va) * (G * rear[0] + dn * va * va * rear[1]) * grip
+            trac = mu(tp.longitudinal, va * va, a) * max((G + vc[a] * va * va) * rear[0] + dn * va * va * rear[1], 0.0) * grip
             acc = min(power(va) / (m * va), trac) * math.sqrt(1 - lat * lat) - dr * va * va - G * slope[a]
             v[b] = min(v[b], math.sqrt(max(va * va + 2 * acc * ds[a], 0.0)))
     t = float(np.sum(ds / np.maximum(0.5 * (v + np.roll(v, -1)), 0.5)))

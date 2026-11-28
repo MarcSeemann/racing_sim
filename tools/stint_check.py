@@ -144,13 +144,13 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, ad
     hidden = learn._run_hidden(run)
     theta = learn.adapt_theta(np.load(run / "policy.npy"), hidden, learn._saved_obs_names(run))[0]
     policy = learn.Policy(learn.N_OBS, hidden, theta=theta)
-    cfg = learn.EpisodeConfig(track=name, laps=laps, max_time=laps * 400.0, fuel_kg=fuel_kg,
-                              assist_pace=learn.run_assist_pace(run), steer_smoothing=learn.run_steer_smoothing(run),
-                              adaptive_guide=learn.run_adaptive_guide(run) if adaptive is None else adaptive,
-                              compound=compound)
+    driver = learn.run_driver(run)
+    if adaptive is not None:
+        driver["adaptive_guide"] = adaptive
+    cfg = learn.EpisodeConfig(track=name, laps=laps, max_time=laps * 400.0, fuel_kg=fuel_kg, compound=compound, **driver)
     car = learn.make_car(track, cfg, 0)
-    car.assist_pace, car.steer_smoothing, car.offtrack_time = cfg.assist_pace, cfg.steer_smoothing, 0.0
-    car.adaptive_guide = cfg.adaptive_guide
+    learn.set_driver(car, driver)
+    car.offtrack_time = 0.0
     s = car.state
     s.x, s.y, s.psi = float(track.x[0]), float(track.y[0]), float(track.heading[0])
     car.set_speed(cfg.start_speed)

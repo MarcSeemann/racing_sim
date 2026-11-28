@@ -404,6 +404,10 @@ class EpisodeConfig:
     # The guide's targets follow the car's fuel load and tyre grip (car_guidance); False: the original guide
     # (empty tank, fresh tyres), as every run before 27 Nov 2026 was trained with. Part of the driver: saved.
     adaptive_guide: bool = False
+    # A pace per corner (assisted driving only): the guide drives the straights at the lap model's pace, and the
+    # network's push is read once, at each corner's braking point, and held to the corner's exit (corner_regions).
+    # False: the push applies everywhere, read anew at every decision. Part of the driver: saved with the run.
+    corner_pace: bool = False
     # The car and the track (realistic = the same car and conditions as the 3D view).
     realistic: bool = True  # False: the old training car (no fuel, tyres always optimal, no kerbs/grass)
     fuel_kg: float = 40.0
@@ -479,14 +483,69 @@ def assist_base(car, track, i: int, push: float = 0.0) -> tuple:
     dist = max(math.hypot(tx - s.x, ty - s.y), 1.0)
     steer = math.atan(2.0 * car.p.chassis.wheelbase * math.sin(alpha) / dist) / car.p.chassis.max_steer
     k0, k1 = i, track.index_at(s_i + max(ASSIST_SPEED_AHEAD_S * v, 5.0))
-    vt = g["v"]
-    seg = vt[k0:k1 + 1] if k1 >= k0 else np.concatenate([vt[k0:], vt[:k1 + 1]])
-    v_ref = car.assist_pace * (1.0 + ASSIST_PUSH * push) * float(np.min(seg))
+    idx = np.arange(k0, k1 + 1) if k1 >= k0 else np.r_[np.arange(k0, len(track.s)), np.arange(0, k1 + 1)]
+    scale = _corner_scale(car, track, i, idx, push) if getattr(car, "corner_pace", False) else 1.0 + ASSIST_PUSH * push
+    v_ref = car.assist_pace * float(np.min(scale * g["v"][idx]))
     pedal = (v_ref - v) * ASSIST_PEDAL_GAIN
     return max(min(steer, 1.0), -1.0), max(min(pedal, 1.0), -1.0)
 
 
 ASSIST_LOOKAHEAD_MIN, ASSIST_LOOKAHEAD_S = 8.0, 0.3  # m, s: pure-pursuit aim point
+CORNER_LAT_G = 1.0  # [DESIGN] corner_regions: a corner is where the lap model corners at more than this (g)
+CORNER_MERGE_M = 40.0  # [DESIGN] corners closer than this are one corner (esses, chicanes)
+CORNER_BRAKE_MAX_M = 400.0  # [DESIGN] look this far back from a corner for its braking point
+CORNER_BRAKE_LEAD_M = 20.0  # [DESIGN] a corner's region starts this far before the lap model starts braking
+CORNER_EXIT_M = 80.0  # [DESIGN] and ends this far after the corner (the exit, where most cars lost control)
+_REGIONS: dict = {}
+
+
+def corner_regions(track, v) -> np.ndarray:
+    """Per sample: the corner whose region it lies in (-1: a straight). Corners come from the lap model (speed
+    profile v, m/s): where it corners at more than CORNER_LAT_G, so a fast sweeper counts even if its radius is
+    large, and a kink taken with little load does not. A corner's region runs from just before the lap model's
+    braking point to CORNER_EXIT_M after the corner; where two regions overlap the later one wins, so a region
+    ends where the next one's braking starts. Cached per circuit."""
+    key = (track.name, len(track.s))
+    if key not in _REGIONS:
+        n, ds = len(track.s), track.length / len(track.s)
+        hard = v * v * np.abs(np.asarray(track.curvature)) > CORNER_LAT_G * 9.81
+        reg = np.full(n, -1, int)
+        if hard.any() and not hard.all():
+            # runs of `hard`, scanned from a straight sample so no run wraps the line; close gaps < CORNER_MERGE_M
+            order = (np.arange(n) + int(np.argmin(hard))) % n
+            runs = []
+            for i in order:
+                if hard[i] and runs and (i - runs[-1][1]) % n <= CORNER_MERGE_M / ds:
+                    runs[-1][1] = i
+                elif hard[i]:
+                    runs.append([i, i])
+            for k, (a, b) in enumerate(runs):
+                for _ in range(int(CORNER_BRAKE_MAX_M / ds)):  # back along the braking zone while the speed rises
+                    if v[(a - 1) % n] <= v[a]:
+                        break
+                    a = (a - 1) % n
+                a = (a - int(CORNER_BRAKE_LEAD_M / ds)) % n
+                b = (b + int(CORNER_EXIT_M / ds)) % n
+                reg[np.arange(a, a + (b - a) % n + 1) % n] = k
+        _REGIONS[key] = reg
+    return _REGIONS[key]
+
+
+def _corner_scale(car, track, i: int, idx, push: float):
+    """corner_pace: the guide's speed factor over samples idx (straights 1; the corner the car is in: the push
+    read as it entered; a corner ahead not entered yet: the push now, so the car brakes for what it will hold)."""
+    reg = corner_regions(track, car_guidance(car, track)["v"])
+    here, latch = reg[i], getattr(car, "corner_latch", None)
+    if here < 0:
+        latch = None
+    elif latch is None or latch[0] != here:
+        latch = (here, push)
+    car.corner_latch = latch
+    ahead = reg[idx]
+    p = np.where(ahead < 0, 0.0, push)
+    if latch is not None:
+        p = np.where(ahead == latch[0], latch[1], p)
+    return 1.0 + ASSIST_PUSH * p
 ASSIST_SPEED_AHEAD_S = 0.5  # s of track ahead whose slowest lap-model speed is the target
 ASSIST_PEDAL_GAIN = 0.5  # pedal per m/s below (above) the target
 
@@ -527,9 +586,7 @@ def run_episode(theta, cfg: EpisodeConfig, track=None, record=False, hidden=(32,
     policy = Policy(N_OBS, hidden, theta=theta)
     i = track.index_at(cfg.start_s)
     car = make_car(track, cfg, i)
-    car.steer_smoothing = cfg.steer_smoothing
-    car.assist_pace = cfg.assist_pace
-    car.adaptive_guide = cfg.adaptive_guide
+    set_driver(car, driver_of(cfg))
     s = car.state
     s.x, s.y, s.psi = float(track.x[i]), float(track.y[i]), float(track.heading[i])
     car.set_speed(cfg.start_speed)
@@ -706,6 +763,7 @@ class TrainConfig:
     steer_smoothing: float = 0.0  # EpisodeConfig.steer_smoothing, in practice and in the tests
     assist_pace: float = 0.0  # EpisodeConfig.assist_pace, in practice and in the tests
     adaptive_guide: bool = False  # EpisodeConfig.adaptive_guide, in practice and in the tests
+    corner_pace: bool = False  # EpisodeConfig.corner_pace, in practice and in the tests
 
     @property
     def random(self) -> bool:
@@ -900,8 +958,7 @@ def practice_runs(cfg: TrainConfig, rng, gen: int) -> list:
                   time_bonus=cfg.time_bonus, realistic=ep.realistic, rubber=ep.rubber, phys_dt=ep.phys_dt,
                   downforce=ep.downforce, car=ep.car, steer_penalty=cfg.steer_penalty,
                   speed_bonus=cfg.speed_bonus, reversal_penalty=cfg.reversal_penalty,
-                  limits_penalty=cfg.limits_penalty, steer_smoothing=cfg.steer_smoothing,
-                  assist_pace=cfg.assist_pace, adaptive_guide=cfg.adaptive_guide,
+                  limits_penalty=cfg.limits_penalty, **driver_of(cfg),
                   command_penalty=cfg.command_penalty, pace_penalty=cfg.pace_penalty,
                   edge_penalty=cfg.edge_penalty)
     if cfg.random:  # new circuits every generation (seeds >= 1000: never a validation circuit)
@@ -1062,17 +1119,15 @@ def train(cfg: TrainConfig, workers: int = 2, generations: int | None = None, ho
 def _checked_config(cfg: TrainConfig, init_from: str | None) -> TrainConfig:
     """cfg with the tests driving like the practice runs (same steering smoothing and assist pace); raises
     ValueError on settings that make no sense or would train on the held-out F1 calendar."""
-    if cfg.episode.steer_smoothing != cfg.steer_smoothing:  # the tests drive like the practice runs
-        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, steer_smoothing=cfg.steer_smoothing))
-    if cfg.episode.assist_pace != cfg.assist_pace:
-        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, assist_pace=cfg.assist_pace))
-    if cfg.episode.adaptive_guide != cfg.adaptive_guide:
-        cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, adaptive_guide=cfg.adaptive_guide))
+    cfg = dataclasses.replace(cfg, episode=dataclasses.replace(cfg.episode, **driver_of(cfg)))  # tests drive like practice
+    if cfg.corner_pace and not cfg.assist_pace:
+        raise ValueError("corner_pace needs assisted driving (assist_pace > 0)")
     if not 0.0 <= cfg.assist_pace <= 1.5:
         raise ValueError(f"assist_pace must be in [0, 1.5], not {cfg.assist_pace}")
     src = init_from or cfg.init_from
-    if src and bool(run_assist_pace(run_dir(src))) != bool(cfg.assist_pace):  # another pace is fine: still corrections
-        raise ValueError(f"{src} was trained with assist_pace {run_assist_pace(run_dir(src))}, not {cfg.assist_pace}: "
+    src_pace = run_driver(run_dir(src))["assist_pace"] if src else 0.0
+    if src and bool(src_pace) != bool(cfg.assist_pace):  # another pace is fine: still corrections
+        raise ValueError(f"{src} was trained with assist_pace {src_pace}, not {cfg.assist_pace}: "
                          "an assisted driver's outputs are corrections, unassisted ones are controls")
     if not 0.0 <= cfg.steer_smoothing < 1.0:
         raise ValueError(f"steer_smoothing must be in [0, 1), not {cfg.steer_smoothing}")
@@ -1137,8 +1192,7 @@ def _test_report(cfg, tests, test_res, un, test_laps: int) -> str:
 # ---- practice sessions: learning a circuit before the race -------------------------------------
 def practice_session(theta, track: str, generations: int = 20, population: int = 32, workers: int = 2,
                      hidden=(32, 32), laps: int = 3, starts: int = 4, fast_corner_share: float = 0.25,
-                     steer_penalty: float = 2.0, seed: int = 0, log=print, assist_pace: float = 0.0,
-                     adaptive_guide: bool = False) -> dict:
+                     steer_penalty: float = 2.0, seed: int = 0, log=print, driver: dict | None = None) -> dict:
     """Free practice before the test, like FP1-FP3 at a Grand Prix: a COPY of the driver trains on this
     one circuit for `generations` generations, then drives the `laps`-lap test from the line.
 
@@ -1146,12 +1200,13 @@ def practice_session(theta, track: str, generations: int = 20, population: int =
     info is run_episode's (laps, progress, reason, ...) for the test before and after practice.
     Nothing is saved and the trained driver is not changed, so this is allowed on the held-out F1
     calendar: it measures how quickly the driver learns a new circuit, not something it trained on.
-    The test itself never steers the practice (no picking the best practice version by its test)."""
+    The test itself never steers the practice (no picking the best practice version by its test).
+    driver: DRIVER_SETTINGS of the driver (run_driver of its run; None = the defaults)."""
+    driver = driver or {}
     cfg = TrainConfig(track=track, population=population, laps=laps, starts=starts, hidden=tuple(hidden),
                       fast_corner_share=fast_corner_share, steer_penalty=steer_penalty, seed=seed,
-                      assist_pace=assist_pace, adaptive_guide=adaptive_guide,
-                      episode=EpisodeConfig(track=track, laps=laps, max_time=default_max_time(track, laps),
-                                            assist_pace=assist_pace, adaptive_guide=adaptive_guide))
+                      **driver, episode=EpisodeConfig(track=track, laps=laps, max_time=default_max_time(track, laps),
+                                                      **driver))
     test = test_configs(cfg)[0]
     rng = np.random.default_rng(seed)
     theta = np.asarray(theta, float).copy()
@@ -1180,28 +1235,30 @@ def _test_summary(info, laps: int) -> str:
     return txt if len(lt) >= laps else f"{txt} ({info['reason']} at {info['progress']:.0f} m)"
 
 
-def run_assist_pace(path: Path) -> float:
-    """The assist_pace a run's driver was trained with (0: not assisted, also for older runs)."""
+# How a driver drives besides its weights. Part of the driver: saved with its run (config.json) and applied
+# wherever it drives (training, tests, practice, the 3D view). The defaults are how runs from before each
+# setting existed drive.
+DRIVER_SETTINGS = {"steer_smoothing": 0.0, "assist_pace": 0.0, "adaptive_guide": False, "corner_pace": False}
+
+
+def driver_of(cfg) -> dict:
+    """The DRIVER_SETTINGS of an EpisodeConfig or TrainConfig."""
+    return {k: getattr(cfg, k) for k in DRIVER_SETTINGS}
+
+
+def run_driver(path: Path) -> dict:
+    """The DRIVER_SETTINGS a run's driver was trained with (defaults for settings its run predates)."""
     try:
-        return float(json.loads((path / "config.json").read_text()).get("assist_pace", 0.0))
+        saved = json.loads((Path(path) / "config.json").read_text())
     except (ValueError, OSError):
-        return 0.0
+        saved = {}
+    return {k: type(v)(saved.get(k, v)) for k, v in DRIVER_SETTINGS.items()}
 
 
-def run_adaptive_guide(path: Path) -> bool:
-    """Whether a run's driver was trained with the adaptive guide (False for runs from before it existed)."""
-    try:
-        return bool(json.loads((path / "config.json").read_text()).get("adaptive_guide", False))
-    except (ValueError, OSError):
-        return False
-
-
-def run_steer_smoothing(path: Path) -> float:
-    """The steering smoothing a run's driver was trained with (0 for runs from before it existed)."""
-    try:
-        return float(json.loads((path / "config.json").read_text()).get("steer_smoothing", 0.0))
-    except (ValueError, OSError):
-        return 0.0
+def set_driver(car, driver: dict) -> None:
+    """Apply DRIVER_SETTINGS to a car (controls and the guide read them from the car)."""
+    for k, v in driver.items():
+        setattr(car, k, v)
 
 
 def _run_hidden(path: Path):
@@ -1226,15 +1283,13 @@ def load_policy(track: str):
 
 def drive_run(path: Path, track: str, laps: int = 3, end_of_run: bool = False) -> dict:
     """Drive a saved run's driver `laps` laps from the line on `track`, as it was trained to drive (its network
-    size, observation layout, steering smoothing and assist pace). end_of_run: the weights where training
+    size, observation layout and DRIVER_SETTINGS). end_of_run: the weights where training
     stood (checkpoint.npz) instead of the best driver (policy.npy). Returns run_episode's info."""
     path = Path(path)
     hidden = _run_hidden(path)
     raw = np.load(path / "checkpoint.npz")["theta"] if end_of_run else np.load(path / "policy.npy")
     theta = adapt_theta(raw, hidden, _saved_obs_names(path))[0]
-    cfg = EpisodeConfig(track=track, laps=laps, max_time=default_max_time(track, laps),
-                        steer_smoothing=run_steer_smoothing(path), assist_pace=run_assist_pace(path),
-                        adaptive_guide=run_adaptive_guide(path))
+    cfg = EpisodeConfig(track=track, laps=laps, max_time=default_max_time(track, laps), **run_driver(path))
     return run_episode(theta, cfg, hidden=hidden)[1]
 
 
@@ -1248,9 +1303,7 @@ class LearnedDriver:
         self.path = run_dir(track_name) / "policy.npy"
         self._mtime = 0.0
         self.hidden = _run_hidden(run_dir(track_name))
-        self.smoothing = run_steer_smoothing(run_dir(track_name))
-        self.assist = run_assist_pace(run_dir(track_name))
-        self.adaptive = run_adaptive_guide(run_dir(track_name))
+        self.driver = run_driver(run_dir(track_name))
         self.policy = Policy(N_OBS, self.hidden)
         self._load()
         self.i = 0
@@ -1262,9 +1315,7 @@ class LearnedDriver:
             m = self.path.stat().st_mtime
             if m != self._mtime:
                 self.hidden = _run_hidden(self.path.parent)
-                self.smoothing = run_steer_smoothing(self.path.parent)
-                self.assist = run_assist_pace(self.path.parent)
-                self.adaptive = run_adaptive_guide(self.path.parent)
+                self.driver = run_driver(self.path.parent)
                 self.policy = Policy(N_OBS, self.hidden, theta=load_policy(self.name))
                 self._mtime = m
                 return True
@@ -1278,9 +1329,7 @@ class LearnedDriver:
             self._next_t = s.t + CONTROL_DT
             self.i = self.track.nearest(s.x, s.y, self.i)
             update_offtrack(car, CONTROL_DT)
-            car.steer_smoothing = self.smoothing
-            car.assist_pace = self.assist
-            car.adaptive_guide = self.adaptive
+            set_driver(car, self.driver)
             act = self.policy.act(observe(car, self.track, self.i))
             self._inp = controls(act, car, self.track, self.i)
         else:
@@ -1362,6 +1411,9 @@ def _parser() -> argparse.ArgumentParser:
                         "speed and the network only corrects it (0 = off; try 0.9)")
     t.add_argument("--adaptive-guide", action="store_true",
                    help="the physics guide's target speeds follow the car's fuel load and tyre grip (car_guidance)")
+    t.add_argument("--corner-pace", action="store_true",
+                   help="assisted driving: the guide drives the straights at the lap model's pace and the network's "
+                        "push is held from each corner's braking zone to its exit (a pace per corner)")
     t.add_argument("--steer-smoothing", type=float, default=TrainConfig.steer_smoothing,
                    help="0-0.9: each decision moves the steering command only (1 - x) of the way to the "
                         "network's output (a smoother driver; saved with the run)")
@@ -1429,7 +1481,7 @@ def _cmd_train(a, ap):
                       select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus,
                       reversal_penalty=a.reversal_penalty, limits_penalty=a.limits_penalty,
                       steer_smoothing=a.steer_smoothing, assist_pace=a.assist_pace, adaptive_guide=a.adaptive_guide,
-                      command_penalty=a.command_penalty,
+                      corner_pace=a.corner_pace, command_penalty=a.command_penalty,
                       pace_penalty=a.pace_penalty, edge_penalty=a.edge_penalty)
     what = "new random circuits every generation" if cfg.random else ", ".join(cfg.track_list())
     print(f"training a driver for {what} ({a.laps} laps) with {a.workers} workers; "
@@ -1457,8 +1509,7 @@ def _cmd_practice(a, ap):
     rows = []
     for n in names:
         r = practice_session(theta, n, generations=a.generations, population=a.population,
-                             workers=a.workers, hidden=hidden, laps=a.laps, assist_pace=run_assist_pace(rd),
-                             adaptive_guide=run_adaptive_guide(rd))
+                             workers=a.workers, hidden=hidden, laps=a.laps, driver=run_driver(rd))
         rows.append((n, _test_summary(r["before"], a.laps), _test_summary(r["after"], a.laps)))
         print(f"{n}: before practice {rows[-1][1]}  |  after {a.generations} generations {rows[-1][2]}")
     if len(rows) > 1:
@@ -1473,8 +1524,7 @@ def _cmd_drive(a, ap):
     run = a.run or a.track
     rd = run_dir(run)
     cfg = EpisodeConfig(track=a.track, laps=a.laps, max_time=default_max_time(a.track, a.laps) + 100.0,
-                        car=a.car, steer_smoothing=run_steer_smoothing(rd), assist_pace=run_assist_pace(rd),
-                        adaptive_guide=run_adaptive_guide(rd))
+                        car=a.car, **run_driver(rd))
     _, info = run_episode(load_policy(run), cfg, hidden=_run_hidden(rd))
     laps = " ".join(f"{x:.2f}" for x in info["laps"]) or "none"
     tail = "" if len(info["laps"]) >= a.laps else f" ({info['reason']} after {info['progress']:.0f} m)"

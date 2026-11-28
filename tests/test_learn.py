@@ -296,8 +296,8 @@ def test_steer_smoothing_and_limits_penalty_reach_practice_tests_and_the_saved_r
     cfg = TrainConfig(track="short", population=2, starts=1, laps=1, steer_smoothing=0.6,
                       episode=EpisodeConfig(track="short", max_time=1.0, laps=1))
     train(cfg, workers=1, generations=1, log=lambda *a: None)
-    assert learn.run_steer_smoothing(tmp_path / "short") == 0.6
-    assert LearnedDriver(learn.TRACKS["short"](), "short").smoothing == 0.6
+    assert learn.run_driver(tmp_path / "short")["steer_smoothing"] == 0.6
+    assert LearnedDriver(learn.TRACKS["short"](), "short").driver["steer_smoothing"] == 0.6
     with pytest.raises(ValueError):
         train(TrainConfig(track="short", steer_smoothing=1.0), workers=1, generations=1)
 
@@ -360,11 +360,11 @@ def test_assist_pace_is_saved_with_the_run_and_a_fresh_assisted_driver_starts_wi
     monkeypatch.setattr(learn, "RUNS_DIR", tmp_path)
     cfg = TrainConfig(track="short", population=2, starts=1, laps=1, assist_pace=0.85)
     train(cfg, workers=1, generations=1, log=lambda *a: None)
-    assert learn.run_assist_pace(tmp_path / "short") == 0.85
+    assert learn.run_driver(tmp_path / "short")["assist_pace"] == 0.85
     assert all(r.assist_pace == 0.85 for r in learn.practice_runs(cfg, np.random.default_rng(0), 0))
     with pytest.raises(ValueError):  # an unassisted driver's outputs are not corrections
         train(TrainConfig(track="short", name="other", assist_pace=0.0), workers=1, generations=1,
               init_from="short", log=lambda *a: None)
     train(TrainConfig(track="short", name="faster", population=2, starts=1, laps=1, assist_pace=0.95),
           workers=1, generations=1, init_from="short", log=lambda *a: None)  # another pace: still corrections
-    assert learn.run_assist_pace(tmp_path / "faster") == 0.95
+    assert learn.run_driver(tmp_path / "faster")["assist_pace"] == 0.95
