@@ -420,6 +420,9 @@ class EpisodeConfig:
     # Fitness per metre covered, times the average speed / SPEED_BONUS_REF, on runs that do not crash:
     # unlike time_bonus (which saturates), going faster always pays.
     speed_bonus: float = 0.0
+    # Pay the speed bonus on runs that crash too (for the distance covered before the crash). Without it, a crash
+    # also wipes out the speed bonus, so a bigger bonus makes the driver more careful, not faster (sp-3/sp-10, 28 Nov).
+    speed_bonus_crash: bool = False
     # The driver's steering command is smoothed: each decision moves it (1 - steer_smoothing) of the way
     # to the network's output (0 = none; 0.6 = ~50 ms lag). Part of the driver: saved with the run.
     steer_smoothing: float = 0.0
@@ -714,7 +717,7 @@ def episode_fitness(cfg: EpisodeConfig, info: dict, lap_length: float) -> float:
                - cfg.pace_penalty * info["pace_lag"] - cfg.edge_penalty * info["edge_excess"]
                - cfg.limits_penalty * info["violations"])
     crashed = reason in ("off track", "barrier", "disqualified", "stuck")
-    if cfg.speed_bonus and not crashed and progress > 0 and t > 0:
+    if cfg.speed_bonus and (cfg.speed_bonus_crash or not crashed) and progress > 0 and t > 0:
         fitness += cfg.speed_bonus * progress * (progress / t) / SPEED_BONUS_REF
     if reason in ("off track", "barrier", "disqualified"):
         fitness -= cfg.crash_penalty + cfg.crash_speed_penalty * info["speed"]
@@ -781,6 +784,7 @@ class TrainConfig:
     # place of new circuits in tracks_per_gen), and also tested from the line to pick the best driver.
     practice_tracks: tuple = ()
     speed_bonus: float = 0.0  # practice runs: EpisodeConfig.speed_bonus
+    speed_bonus_crash: bool = False  # practice runs: EpisodeConfig.speed_bonus_crash
     reversal_penalty: float = 0.0  # practice runs: EpisodeConfig.reversal_penalty
     limits_penalty: float = 150.0  # practice runs: EpisodeConfig.limits_penalty (per track-limits violation)
     command_penalty: float = 0.0  # practice runs: EpisodeConfig.command_penalty
@@ -986,7 +990,7 @@ def practice_runs(cfg: TrainConfig, rng, gen: int) -> list:
     common = dict(laps=99, lap_bonus=False, crash_speed_penalty=cfg.crash_speed_penalty,
                   time_bonus=cfg.time_bonus, realistic=ep.realistic, rubber=ep.rubber, phys_dt=ep.phys_dt,
                   downforce=ep.downforce, car=ep.car, steer_penalty=cfg.steer_penalty,
-                  speed_bonus=cfg.speed_bonus, reversal_penalty=cfg.reversal_penalty,
+                  speed_bonus=cfg.speed_bonus, speed_bonus_crash=cfg.speed_bonus_crash, reversal_penalty=cfg.reversal_penalty,
                   limits_penalty=cfg.limits_penalty, **driver_of(cfg),
                   command_penalty=cfg.command_penalty, pace_penalty=cfg.pace_penalty,
                   edge_penalty=cfg.edge_penalty)
@@ -1069,6 +1073,31 @@ def selection_score(test_res, tests, laps: int) -> float:
     return covered + 0.01 * (sum(speeds) / len(tests)) / 100.0
 
 
+PACE_LAPS_PER_PCT = 0.5  # [DESIGN] select="pace": 1 % more pace is worth half a validation lap (2 % pays for a lap)
+_LAP_MODEL_TIME: dict = {}
+
+
+def _lap_model_time(track_name: str) -> float:
+    """The lap model's lap time (s) of a circuit for the standard training car (cached)."""
+    if track_name not in _LAP_MODEL_TIME:
+        tr = _track(track_name)
+        g = guidance(tr, make_car(tr, EpisodeConfig(track=track_name)).p)
+        ds = tr.length / len(tr.s)
+        _LAP_MODEL_TIME[track_name] = float(np.sum(ds / np.maximum(g["v"], 1.0))) if g is not None else float("nan")
+    return _LAP_MODEL_TIME[track_name]
+
+
+def pace_selection_score(test_res, tests, laps: int) -> float:
+    """select="pace": the laps covered (as selection_score), plus PACE_LAPS_PER_PCT per % of pace, where pace is
+    the lap model's time over the driver's, averaged over the circuits it finished. A driver 2 % faster that drops
+    one lap ties; faster still wins. Laps still come first for anything that crashes much more."""
+    covered = selection_score(test_res, tests, laps)
+    ratios = [laps * _lap_model_time(t.track) / sum(info["laps"][:laps])
+              for t, (_, info) in zip(tests, test_res) if len(info["laps"]) >= laps]
+    ratios = [r for r in ratios if np.isfinite(r)]
+    return covered + (PACE_LAPS_PER_PCT * 100.0 * float(np.mean(ratios)) if ratios else 0.0)
+
+
 def _test_detail(tests, test_res) -> str:
     """Per-circuit test results for progress.csv: track:laps:progress_m:time_s:reversals, joined by ';'."""
     return ";".join(f"{t.track}:{len(r[1]['laps'])}:{r[1]['progress']:.0f}:{r[1]['time']:.1f}:"
@@ -1131,6 +1160,7 @@ def train(cfg: TrainConfig, workers: int = 2, generations: int | None = None, ho
                 gen += 1
                 # The best driver is judged on the real test (laps from the line), not the practice runs.
                 centre_fit = (selection_score(test_res, tests, cfg.laps) if cfg.select == "laps"
+                              else pace_selection_score(test_res, tests, cfg.laps) if cfg.select == "pace"
                               else float(sum(r[0] for r in test_res)))
                 if centre_fit > best["fitness"]:
                     best = {"theta": centre, "fitness": centre_fit}
@@ -1160,8 +1190,8 @@ def _checked_config(cfg: TrainConfig, init_from: str | None) -> TrainConfig:
                          "an assisted driver's outputs are corrections, unassisted ones are controls")
     if not 0.0 <= cfg.steer_smoothing < 1.0:
         raise ValueError(f"steer_smoothing must be in [0, 1), not {cfg.steer_smoothing}")
-    if cfg.select not in ("score", "laps"):
-        raise ValueError(f"select must be 'score' or 'laps', not {cfg.select!r}")
+    if cfg.select not in ("score", "laps", "pace"):
+        raise ValueError(f"select must be 'score', 'laps' or 'pace', not {cfg.select!r}")
     hidden_from_training = [n for n in (*cfg.track_list(), *cfg.validation, *cfg.practice_tracks) if is_calendar(n)]
     if hidden_from_training:  # the F1 calendar is a held-out test set: never practised on, never picks
         raise ValueError(f"{', '.join(hidden_from_training)}: the F1 calendar circuits are held out (report "
@@ -1411,14 +1441,17 @@ def _parser() -> argparse.ArgumentParser:
     t.add_argument("--tracks-per-gen", type=int, default=2, help="with --track random: new circuits per generation")
     t.add_argument("--test-laps", type=int, default=0, help="laps of the unseen test circuit (default: --laps)")
     t.add_argument("--test-every", type=int, default=5, help="generations between unseen-circuit tests")
-    t.add_argument("--select", choices=["score", "laps"], default="score",
-                   help="how the best driver is picked: score (sum of test fitness, lap-time bonus included) "
-                        "or laps (laps covered first, speed only as a tie-break)")
+    t.add_argument("--select", choices=["score", "laps", "pace"], default="score",
+                   help="how the best driver is picked: score (sum of test fitness, lap-time bonus included), "
+                        "laps (laps covered first, speed only as a tie-break) or pace (laps + 0.5 lap per %% of "
+                        "the lap model's pace)")
     t.add_argument("--practice-tracks",
                    help="with --track random: named circuits (e.g. monza) practised every generation alongside "
                         "the new ones, and tested from the line to pick the best driver")
     t.add_argument("--speed-bonus", type=float, default=0.0,
                    help="practice runs that do not crash: fitness per metre x average speed / 50 m/s")
+    t.add_argument("--speed-bonus-crash", action="store_true",
+                   help="pay the speed bonus on practice runs that crash too (for the distance before the crash)")
     t.add_argument("--reversal-penalty", type=float, default=0.0,
                    help="practice fitness lost per change of steering direction (discourages sawing)")
     t.add_argument("--command-penalty", type=float, default=TrainConfig.command_penalty,
@@ -1507,7 +1540,7 @@ def _cmd_train(a, ap):
                       fast_corner_share=a.fast_corner_share,
                       steer_penalty=a.steer_penalty, tracks_per_gen=a.tracks_per_gen,
                       test_laps=a.test_laps, test_every=a.test_every, validation=validation,
-                      select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus,
+                      select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus, speed_bonus_crash=a.speed_bonus_crash,
                       reversal_penalty=a.reversal_penalty, limits_penalty=a.limits_penalty,
                       steer_smoothing=a.steer_smoothing, assist_pace=a.assist_pace, adaptive_guide=a.adaptive_guide,
                       corner_pace=a.corner_pace, command_penalty=a.command_penalty,

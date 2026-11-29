@@ -1,4 +1,6 @@
 """Self-taught driver (evolution strategies): network, episodes, training checkpoints."""
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -382,3 +384,25 @@ def test_unsaturate_push_brings_a_saturated_push_back_into_range():
     after = learn.Policy(learn.N_OBS, (32, 32), theta=learn.unsaturate_push(th)).act(obs)
     assert after[j] == pytest.approx(learn.PUSH_START, abs=0.15)
     assert np.allclose(np.delete(after, j), np.delete(before, j))
+
+
+def test_speed_bonus_crash_pays_the_bonus_on_a_crash_too():
+    info = {"progress": 1000.0, "time": 20.0, "reason": "barrier", "steer_travel": 0.0, "reversals": 0,
+            "command_travel": 0.0, "pace_lag": 0.0, "edge_excess": 0.0, "violations": 0, "speed": 40.0,
+            "laps": [], "laps_valid": []}
+    cfg = EpisodeConfig(track="short", speed_bonus=2.0)
+    plain = learn.episode_fitness(cfg, info, 1000.0)
+    paid = learn.episode_fitness(dataclasses.replace(cfg, speed_bonus_crash=True), info, 1000.0)
+    assert paid == pytest.approx(plain + 2.0 * 1000.0 * 50.0 / learn.SPEED_BONUS_REF)
+
+
+def test_pace_selection_trades_a_lap_for_enough_pace():
+    tests = [EpisodeConfig(track="short"), EpisodeConfig(track="test")]
+    T = [learn._lap_model_time("short"), learn._lap_model_time("test")]
+    L = [learn._track("short").length, learn._track("test").length]
+    safe = [_info([T[0] / 0.85] * 3, 3 * L[0]), _info([T[1] / 0.85] * 3, 3 * L[1])]  # 85 % pace, all 6 laps
+    fast = [_info([T[0] / 0.95] * 3, 3 * L[0]), _info([T[1] / 0.95] * 2, 2 * L[1])]  # 95 %, one lap short
+    a, b = learn.pace_selection_score(safe, tests, 3), learn.pace_selection_score(fast, tests, 3)
+    assert a == pytest.approx(6.0 + learn.PACE_LAPS_PER_PCT * 85.0, abs=0.05)
+    assert b > a  # 10 % faster pays for the lap (2 % would tie)
+    assert learn.selection_score(safe, tests, 3) > learn.selection_score(fast, tests, 3)  # select="laps" would not
