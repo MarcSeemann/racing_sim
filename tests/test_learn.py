@@ -406,3 +406,19 @@ def test_pace_selection_trades_a_lap_for_enough_pace():
     assert a == pytest.approx(6.0 + learn.PACE_LAPS_PER_PCT * 85.0, abs=0.05)
     assert b > a  # 10 % faster pays for the lap (2 % would tie)
     assert learn.selection_score(safe, tests, 3) > learn.selection_score(fast, tests, 3)  # select="laps" would not
+
+
+def test_fixed_corner_pace_slows_only_the_corner_regions():
+    """fixed_corner_pace: the guide's speed factor is the fixed share in corner regions and 1 on straights,
+    whatever the network's push says; it is saved and read back as a driver setting."""
+    track = learn._track("short")
+    car = learn.make_car(track, EpisodeConfig(track="short"))
+    learn.set_driver(car, dict(learn.DRIVER_SETTINGS, assist_pace=1.0, fixed_corner_pace=0.9))
+    idx = np.arange(len(track.s))
+    reg = learn.corner_regions(track, learn.car_guidance(car, track)["v"])
+    scale = learn._fixed_corner_scale(car, track, idx)
+    assert (reg >= 0).any() and (reg < 0).any()
+    assert np.all(scale[reg >= 0] == 0.9) and np.all(scale[reg < 0] == 1.0)
+    with pytest.raises(ValueError):  # not both ways of setting the corner pace
+        learn._checked_config(learn.TrainConfig(track="short", assist_pace=1.0, corner_pace=True,
+                                                fixed_corner_pace=0.9), None)
