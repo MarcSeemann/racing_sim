@@ -441,6 +441,9 @@ class EpisodeConfig:
     # this share of the lap model's speed and the straights at its full speed; the network's push is not used.
     # 0.94 = the push reset start that every corner-pace run kept as its best driver (30 Nov). Part of the driver.
     fixed_corner_pace: float = 0.0
+    # With fixed_corner_pace: fast corners (the lap model's apex above FAST_CORNER_KMH) at this share instead
+    # (0 = off: all corners at fixed_corner_pace). The 88 % drivers lost control mostly in fast corners (2 Dec).
+    fast_corner_pace: float = 0.0
     # The car and the track (realistic = the same car and conditions as the 3D view).
     realistic: bool = True  # False: the old training car (no fuel, tyres always optimal, no kerbs/grass)
     fuel_kg: float = 40.0
@@ -536,7 +539,11 @@ CORNER_MERGE_M = 40.0  # [DESIGN] corners closer than this are one corner (esses
 CORNER_BRAKE_MAX_M = 400.0  # [DESIGN] look this far back from a corner for its braking point
 CORNER_BRAKE_LEAD_M = 20.0  # [DESIGN] a corner's region starts this far before the lap model starts braking
 CORNER_EXIT_M = 80.0  # [DESIGN] and ends this far after the corner (the exit, where most cars lost control)
+# [DESIGN] fast_corner_pace: a corner is fast above this apex speed; 10 of the 13 F1 corners where today's drivers
+# lost control were (notebooks/LOG.md, 2 Dec; cache/f1_failures_2026-12-02)
+FAST_CORNER_KMH = 200.0
 _REGIONS: dict = {}
+_REGION_APEX: dict = {}
 
 
 def corner_regions(track, v) -> np.ndarray:
@@ -571,6 +578,16 @@ def corner_regions(track, v) -> np.ndarray:
     return _REGIONS[key]
 
 
+def corner_apex(track, v) -> np.ndarray:
+    """Per corner of corner_regions(track, v): its apex speed, the slowest lap-model speed (m/s) in its region.
+    Cached per circuit."""
+    key = (track.name, len(track.s))
+    if key not in _REGION_APEX:
+        reg = corner_regions(track, v)
+        _REGION_APEX[key] = np.array([v[reg == k].min() for k in range(reg.max() + 1)])
+    return _REGION_APEX[key]
+
+
 def _corner_scale(car, track, i: int, idx, push: float):
     """corner_pace: the guide's speed factor over samples idx (straights 1; the corner the car is in: the push
     read as it entered; a corner ahead not entered yet: the push now, so the car brakes for what it will hold)."""
@@ -590,9 +607,16 @@ def _corner_scale(car, track, i: int, idx, push: float):
 
 def _fixed_corner_scale(car, track, idx):
     """fixed_corner_pace: the guide's speed factor over samples idx: car.fixed_corner_pace in corner regions, 1 on
-    the straights. The network's push is not used, so training only shapes the steering corrections."""
-    reg = corner_regions(track, car_guidance(car, track)["v"])
-    return np.where(reg[idx] < 0, 1.0, car.fixed_corner_pace)
+    the straights; with car.fast_corner_pace, corners with an apex above FAST_CORNER_KMH at that share instead.
+    The network's push is not used, so training only shapes the steering corrections."""
+    v = car_guidance(car, track)["v"]
+    reg = corner_regions(track, v)[idx]
+    scale = np.where(reg < 0, 1.0, car.fixed_corner_pace)
+    fast_pace = getattr(car, "fast_corner_pace", 0.0)
+    if fast_pace and (reg >= 0).any():
+        fast = corner_apex(track, v) > FAST_CORNER_KMH / 3.6
+        scale = np.where((reg >= 0) & fast[np.maximum(reg, 0)], fast_pace, scale)
+    return scale
 
 
 def controls(act, car, track, i: int) -> Inputs:
@@ -811,6 +835,7 @@ class TrainConfig:
     adaptive_guide: bool = False  # EpisodeConfig.adaptive_guide, in practice and in the tests
     corner_pace: bool = False  # EpisodeConfig.corner_pace, in practice and in the tests
     fixed_corner_pace: float = 0.0  # EpisodeConfig.fixed_corner_pace, in practice and in the tests
+    fast_corner_pace: float = 0.0  # EpisodeConfig.fast_corner_pace, in practice and in the tests
 
     @property
     def random(self) -> bool:
@@ -1203,6 +1228,11 @@ def _checked_config(cfg: TrainConfig, init_from: str | None) -> TrainConfig:
     if not 0.0 <= cfg.fixed_corner_pace <= 1.2:
         raise ValueError(f"fixed_corner_pace must be 0 (off) or a share of the lap model's speed (<= 1.2), "
                          f"not {cfg.fixed_corner_pace}")
+    if cfg.fast_corner_pace and not cfg.fixed_corner_pace:
+        raise ValueError("fast_corner_pace needs fixed_corner_pace (it replaces it in the fast corners)")
+    if not 0.0 <= cfg.fast_corner_pace <= 1.2:
+        raise ValueError(f"fast_corner_pace must be 0 (off) or a share of the lap model's speed (<= 1.2), "
+                         f"not {cfg.fast_corner_pace}")
     if not 0.0 <= cfg.assist_pace <= 1.5:
         raise ValueError(f"assist_pace must be in [0, 1.5], not {cfg.assist_pace}")
     src = init_from or cfg.init_from
@@ -1320,7 +1350,7 @@ def _test_summary(info, laps: int) -> str:
 # wherever it drives (training, tests, practice, the 3D view). The defaults are how runs from before each
 # setting existed drive.
 DRIVER_SETTINGS = {"steer_smoothing": 0.0, "assist_pace": 0.0, "adaptive_guide": False, "corner_pace": False,
-                   "fixed_corner_pace": 0.0}
+                   "fixed_corner_pace": 0.0, "fast_corner_pace": 0.0}
 
 
 def driver_of(cfg) -> dict:
@@ -1476,6 +1506,9 @@ def _parser() -> argparse.ArgumentParser:
     t.add_argument("--fixed-corner-pace", type=float, default=0.0,
                    help="assisted driving: corners at this share of the lap model's speed (e.g. 0.94), straights at "
                         "its full speed; the network only corrects the steering (0 = off)")
+    t.add_argument("--fast-corner-pace", type=float, default=0.0,
+                   help="with --fixed-corner-pace: corners whose apex is faster than 200 km/h (FAST_CORNER_KMH) at "
+                        "this share instead (e.g. 0.85; 0 = off)")
     t.add_argument("--speed-bonus-crash", action="store_true",
                    help="pay the speed bonus on practice runs that crash too (for the distance before the crash)")
     t.add_argument("--reversal-penalty", type=float, default=0.0,
@@ -1569,7 +1602,7 @@ def _cmd_train(a, ap):
                       select=a.select, practice_tracks=practice, speed_bonus=a.speed_bonus, speed_bonus_crash=a.speed_bonus_crash,
                       reversal_penalty=a.reversal_penalty, limits_penalty=a.limits_penalty,
                       steer_smoothing=a.steer_smoothing, assist_pace=a.assist_pace, adaptive_guide=a.adaptive_guide,
-                      corner_pace=a.corner_pace, fixed_corner_pace=a.fixed_corner_pace, command_penalty=a.command_penalty,
+                      corner_pace=a.corner_pace, fixed_corner_pace=a.fixed_corner_pace, fast_corner_pace=a.fast_corner_pace, command_penalty=a.command_penalty,
                       pace_penalty=a.pace_penalty, edge_penalty=a.edge_penalty)
     what = "new random circuits every generation" if cfg.random else ", ".join(cfg.track_list())
     print(f"training a driver for {what} ({a.laps} laps) with {a.workers} workers; "

@@ -422,3 +422,22 @@ def test_fixed_corner_pace_slows_only_the_corner_regions():
     with pytest.raises(ValueError):  # not both ways of setting the corner pace
         learn._checked_config(learn.TrainConfig(track="short", assist_pace=1.0, corner_pace=True,
                                                 fixed_corner_pace=0.9), None)
+
+
+def test_fast_corner_pace_sets_only_the_fast_corners():
+    """fast_corner_pace: corners whose lap-model apex is above FAST_CORNER_KMH get that share, the slower corners
+    keep fixed_corner_pace, the straights 1; it needs fixed_corner_pace and is a saved driver setting."""
+    track = learn._track("monza")
+    car = learn.make_car(track, EpisodeConfig(track="monza"))
+    learn.set_driver(car, dict(learn.DRIVER_SETTINGS, assist_pace=1.0, fixed_corner_pace=0.88, fast_corner_pace=0.85))
+    v = learn.car_guidance(car, track)["v"]
+    reg = learn.corner_regions(track, v)
+    fast = learn.corner_apex(track, v) > learn.FAST_CORNER_KMH / 3.6
+    assert fast.any() and not fast.all()  # Monza has both (Lesmo/Parabolica vs the chicanes)
+    scale = learn._fixed_corner_scale(car, track, np.arange(len(track.s)))
+    in_fast = (reg >= 0) & fast[np.maximum(reg, 0)]
+    assert np.all(scale[in_fast] == 0.85)
+    assert np.all(scale[(reg >= 0) & ~in_fast] == 0.88) and np.all(scale[reg < 0] == 1.0)
+    assert "fast_corner_pace" in learn.DRIVER_SETTINGS
+    with pytest.raises(ValueError):  # only together with a fixed corner pace
+        learn._checked_config(learn.TrainConfig(track="monza", assist_pace=1.0, fast_corner_pace=0.85), None)
