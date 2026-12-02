@@ -441,3 +441,15 @@ def test_fast_corner_pace_sets_only_the_fast_corners():
     assert "fast_corner_pace" in learn.DRIVER_SETTINGS
     with pytest.raises(ValueError):  # only together with a fixed corner pace
         learn._checked_config(learn.TrainConfig(track="monza", assist_pace=1.0, fast_corner_pace=0.85), None)
+
+
+def test_corner_apex_with_a_region_covered_by_the_next():
+    """On mixed:103 two corner regions are covered completely by the next one (the later region wins): their apex is
+    inf (never looked up), every region that has samples gets the slowest lap-model speed in it."""
+    track = learn._track("mixed:103")
+    car = learn.make_car(track, EpisodeConfig(track="mixed:103"))
+    v = learn.car_guidance(car, track)["v"]
+    reg, apex = learn.corner_regions(track, v), learn.corner_apex(track, v)
+    used = np.unique(reg[reg >= 0])
+    assert np.isinf(apex).sum() == len(apex) - len(used) > 0
+    assert all(apex[k] == v[reg == k].min() for k in used)

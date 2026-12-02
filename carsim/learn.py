@@ -579,12 +579,14 @@ def corner_regions(track, v) -> np.ndarray:
 
 
 def corner_apex(track, v) -> np.ndarray:
-    """Per corner of corner_regions(track, v): its apex speed, the slowest lap-model speed (m/s) in its region.
-    Cached per circuit."""
+    """Per corner of corner_regions(track, v): its apex speed, the slowest lap-model speed (m/s) in its region
+    (inf for a corner whose region the next one covers completely: no sample belongs to it). Cached per circuit."""
     key = (track.name, len(track.s))
     if key not in _REGION_APEX:
         reg = corner_regions(track, v)
-        _REGION_APEX[key] = np.array([v[reg == k].min() for k in range(reg.max() + 1)])
+        apex = np.full(reg.max() + 1, np.inf)
+        np.minimum.at(apex, reg[reg >= 0], np.asarray(v)[reg >= 0])
+        _REGION_APEX[key] = apex
     return _REGION_APEX[key]
 
 
