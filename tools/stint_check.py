@@ -80,21 +80,45 @@ def _openf1(endpoint: str, cache_name: str, **query):
     return json.loads(f.read_text())
 
 
-def real_laps(year: int, key: str, log=print) -> list:
-    """Green-flag race laps of `year`'s Grand Prix at `key`, one dict per lap (see the module docstring).
-    Lap times and stints (compound, tyre age) from OpenF1, which publishes the official timing data."""
+def _race_session(year: int, key: str) -> int:
+    """OpenF1's session key of `year`'s Grand Prix at calendar circuit `key`."""
     sessions = _openf1("sessions", f"sessions_{year}_race", year=year, session_name="Race")
     match = [x for x in sessions if x["circuit_short_name"] == OPENF1_NAME[key]]
     if not match:
         raise KeyError(f"no {year} race at {OPENF1_NAME[key]!r}; OpenF1 has: "
                        f"{', '.join(sorted(x['circuit_short_name'] for x in sessions))}")
-    sk = match[0]["session_key"]
+    return match[0]["session_key"]
+
+
+def race_temps(year: int, key: str) -> tuple:
+    """Mean air and track temperature (deg C) during `year`'s Grand Prix at `key`, from OpenF1's weather
+    feed (the circuit's official weather station, about one sample a minute)."""
+    sk = _race_session(year, key)
+    weather = _openf1("weather", f"{sk}_weather", session_key=sk)
+    return (float(np.mean([w["air_temperature"] for w in weather])),
+            float(np.mean([w["track_temperature"] for w in weather])))
+
+
+def set_race_weather(car, air_c: float, track_c: float):
+    """Dry weather with this air and track temperature for the whole stint. The simulator's track drifts
+    towards air + solar_gain * (1 - cloud), so the cloud cover is chosen to hold `track_c` there (clipped to
+    0..1: a track hotter than air + solar_gain starts at track_c and cools slowly, tau = track_tau)."""
+    from carsim.conditions import Weather
+    cond = car.cond
+    cloud = float(np.clip(1.0 - (track_c - air_c) / cond.sp.solar_gain, 0.0, 1.0))
+    cond.weather = Weather.dry(air_temp_c=air_c, cloud=cloud)
+    cond.now = cond.weather.at(cond.t)
+    cond.track_temp = track_c
+
+
+def real_laps(year: int, key: str, log=print) -> list:
+    """Green-flag race laps of `year`'s Grand Prix at `key`, one dict per lap (see the module docstring).
+    Lap times and stints (compound, tyre age) from OpenF1, which publishes the official timing data."""
+    sk = _race_session(year, key)
     laps = _openf1("laps", f"{sk}_laps", session_key=sk)
     stints = _openf1("stints", f"{sk}_stints", session_key=sk)
-    weather = _openf1("weather", f"{sk}_weather", session_key=sk)
     total = max(x["lap_number"] for x in laps)
-    air = float(np.mean([w["air_temperature"] for w in weather]))
-    track_t = float(np.mean([w["track_temperature"] for w in weather]))
+    air, track_t = race_temps(year, key)
     names = dict(zip(("HARD", "MEDIUM", "SOFT"), ALLOCATION_2025.get(key, ("H", "M", "S"))))
     # Laps run under a safety car, VSC or red flag: the whole field is slow.
     by_lap = {}
@@ -133,10 +157,11 @@ def real_laps(year: int, key: str, log=print) -> list:
 
 
 def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, adaptive: bool | None = None,
-              compound: str = "slick", log=print) -> list:
+              compound: str = "slick", temps: tuple | None = None, log=print) -> list:
     """A trained driver (run folder `run`: its best driver, as it was trained to drive) drives `laps` laps of
     f1:<key> from the line with `fuel_kg` on board, tyres from the blankets; one row per lap. adaptive: force the
-    adaptive guide on or off (None: as the run was trained)."""
+    adaptive guide on or off (None: as the run was trained). temps: (air, track) deg C for the stint
+    (see race_temps); None keeps the training weather (Weather.dry(): 22 C air, about 36 C track)."""
     from carsim import learn
     from carsim.dynamics import WHEELS
     name = f"f1:{key}"
@@ -150,6 +175,8 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, ad
     cfg = learn.EpisodeConfig(track=name, laps=laps, max_time=laps * 400.0, fuel_kg=fuel_kg, compound=compound, **driver)
     car = learn.make_car(track, cfg, 0)
     learn.set_driver(car, driver)
+    if temps is not None:
+        set_race_weather(car, *temps)
     car.offtrack_time = 0.0
     s = car.state
     s.x, s.y, s.psi = float(track.x[0]), float(track.y[0]), float(track.heading[0])
@@ -168,6 +195,7 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, ad
             rows.append({"circuit": key, "compound": compound, "lap": len(rows) + 1, "lap_s": round(s.t - lap_start, 3),
                          "fuel_kg": round(car.fuel, 2), "guide_grip": round(getattr(car, "_guide_grip", 1.0), 3),
                          "lap_s_fuel_corr": round(s.t - lap_start - FUEL_S_PER_KG * car.fuel, 3),
+                         "air_c": round(car.cond.now.air_temp_c, 1), "track_c": round(car.cond.track_temp, 1),
                          **{f"tsurf_{n}": round(ty[k].t_surface, 1) for k, n in enumerate(WHEELS)},
                          **{f"tcore_{n}": round(ty[k].t_core, 1) for k, n in enumerate(WHEELS)},
                          **{f"wear_{n}": round(ty[k].wear, 4) for k, n in enumerate(WHEELS)}})
@@ -203,11 +231,18 @@ def main(argv=None):
     ap.add_argument("--run", type=Path, default=Path("cluster_runs/r-a100"), help="sim: the driver's run folder")
     ap.add_argument("--adaptive-guide", action="store_true", help="sim: force the adaptive guide on")
     ap.add_argument("--compound", default="slick", help="sim: tyre compound (C1-C6, intermediate, wet, slick)")
+    ap.add_argument("--race-temps", action="store_true",
+                    help="sim: the mean air and track temperature of --year's race there (OpenF1 weather)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
     rows = []
     for key in (k.strip() for k in a.keys.split(",")):
-        rows += real_laps(a.year, key) if a.cmd == "real" else sim_stint(key, a.laps, a.run, adaptive=True if a.adaptive_guide else None, compound=a.compound)
+        if a.cmd == "real":
+            rows += real_laps(a.year, key)
+        else:
+            temps = race_temps(a.year, key) if a.race_temps else None
+            rows += sim_stint(key, a.laps, a.run, adaptive=True if a.adaptive_guide else None,
+                              compound=a.compound, temps=temps)
     _write(rows, a.out)
 
 
