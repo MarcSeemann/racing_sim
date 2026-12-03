@@ -1235,6 +1235,8 @@ def _checked_config(cfg: TrainConfig, init_from: str | None) -> TrainConfig:
     if not 0.0 <= cfg.fast_corner_pace <= 1.2:
         raise ValueError(f"fast_corner_pace must be 0 (off) or a share of the lap model's speed (<= 1.2), "
                          f"not {cfg.fast_corner_pace}")
+    if not (cfg.lr > 0 and cfg.sigma > 0):
+        raise ValueError(f"lr and sigma must be > 0, not {cfg.lr} and {cfg.sigma}")
     if not 0.0 <= cfg.assist_pace <= 1.5:
         raise ValueError(f"assist_pace must be in [0, 1.5], not {cfg.assist_pace}")
     src = init_from or cfg.init_from
@@ -1540,6 +1542,11 @@ def _parser() -> argparse.ArgumentParser:
     t.add_argument("--steer-smoothing", type=float, default=TrainConfig.steer_smoothing,
                    help="0-0.9: each decision moves the steering command only (1 - x) of the way to the "
                         "network's output (a smoother driver; saved with the run)")
+    t.add_argument("--lr", type=float, default=TrainConfig.lr,
+                   help="Adam step size (default 0.03). The first step after --init-from moves every weight by "
+                        "about this much, so fine-tuning a trained driver may need less (e.g. 0.01)")
+    t.add_argument("--sigma", type=float, default=TrainConfig.sigma,
+                   help="size of the random weight changes tried each generation (default 0.05)")
     pr = sub.add_parser("practice", help="free practice on a circuit, then the test (nothing is saved)")
     pr.add_argument("--policy", "--run", dest="run", required=True, help="the trained driver to start from")
     pr.add_argument("--track", required=True, help="circuit(s), comma-separated, e.g. f1:suzuka,f1:spa")
@@ -1605,7 +1612,8 @@ def _cmd_train(a, ap):
                       reversal_penalty=a.reversal_penalty, limits_penalty=a.limits_penalty,
                       steer_smoothing=a.steer_smoothing, assist_pace=a.assist_pace, adaptive_guide=a.adaptive_guide,
                       corner_pace=a.corner_pace, fixed_corner_pace=a.fixed_corner_pace, fast_corner_pace=a.fast_corner_pace, command_penalty=a.command_penalty,
-                      pace_penalty=a.pace_penalty, edge_penalty=a.edge_penalty)
+                      pace_penalty=a.pace_penalty, edge_penalty=a.edge_penalty,
+                      lr=a.lr, sigma=a.sigma)
     what = "new random circuits every generation" if cfg.random else ", ".join(cfg.track_list())
     print(f"training a driver for {what} ({a.laps} laps) with {a.workers} workers; "
           f"checkpoints in {run_dir(cfg.run_name())}/")

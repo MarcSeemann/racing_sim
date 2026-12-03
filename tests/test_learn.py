@@ -453,3 +453,13 @@ def test_corner_apex_with_a_region_covered_by_the_next():
     used = np.unique(reg[reg >= 0])
     assert np.isinf(apex).sum() == len(apex) - len(used) > 0
     assert all(apex[k] == v[reg == k].min() for k in used)
+
+
+def test_lr_and_sigma_reach_the_training_config(monkeypatch):
+    """--lr / --sigma end up in the TrainConfig that train() gets; zero is refused."""
+    seen = {}
+    monkeypatch.setattr(learn, "train", lambda cfg, **kw: seen.setdefault("cfg", cfg))
+    learn.main(["train", "--track", "short", "--lr", "0.01", "--sigma", "0.02", "--generations", "1"])
+    assert (seen["cfg"].lr, seen["cfg"].sigma) == (0.01, 0.02)
+    with pytest.raises(ValueError, match="lr and sigma"):
+        learn._checked_config(learn.TrainConfig(track="short", lr=0.0), None)
