@@ -86,9 +86,9 @@ def test_hardest_worked_tyre_runs_hottest_and_wears_most(short_stint):
 
 
 def test_worn_tyres_slow_the_car():
-    """Wear sped up 5x so a short run shows the fall-off after the best lap (before the cliff)."""
+    """Wear sped up (~10x the default) so a short run shows the fall-off after the best lap (before the cliff)."""
     p = CarParams()
-    p.thermal.wear_rate *= 5
+    p.thermal.wear_rate = 2.5e-7
     log, times = stint(6, p)
     best = int(np.argmin(times[1:])) + 1  # ignore the out-lap
     assert best < len(times) - 1

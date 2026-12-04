@@ -25,12 +25,13 @@ from dataclasses import dataclass
 
 
 # Asphalt abrasion (Pirelli's 1-5 rating per circuit, Track.abrasion) scales the wear rate by ABRASION_STEP per
-# rating step away from ABRASION_REF. Fitted on real 2025 dry-race degradation against the rating (log-linear fit,
-# 20 races, 90 % bootstrap range 1.3-2.2: notebooks/LOG.md "Tyre wear per circuit", Dec 2026). The global wear_rate
-# below was calibrated on stints at circuits around the middle rating, so ABRASION_REF = 3 leaves it unchanged
-# there; 3 is also the median rating of the calendar.
+# rating step away from ABRASION_REF (3, the calendar's median rating). Fitted together with wear_rate below on
+# 30-lap stints of fp-88 at the 2025 race temperatures against the real 2025 dry-race degradation of 7 circuits
+# (log of real / simulated s per lap against the rating): step 1.2 (90 % bootstrap range 0.9-1.7, i.e. weak),
+# overall scale 0.54 (0.35-0.74; wear_rate uses 0.53, the value the check stints ran with). Fit:
+# notebooks/cache/stints_2026-12-04/fit.py, notebooks/LOG.md "Tyre wear per circuit", 4 Dec 2026.
 ABRASION_REF = 3.0  # [DESIGN]
-ABRASION_STEP = 1.7  # wear-rate factor per rating step  [FIT, source above]
+ABRASION_STEP = 1.2  # wear-rate factor per rating step  [FIT, source above]
 
 
 def abrasion_factor(rating: float) -> float:
@@ -67,7 +68,8 @@ class ThermalParams:
     pressure_opt: float = 1.60  # bar gauge, hot optimum  [EST]
     pressure_penalty: float = 2.0  # [EST]
 
-    wear_rate: float = 0.5e-7  # tread fraction per joule of sliding energy (at t_opt)  [EST]
+    wear_rate: float = 0.265e-7  # tread fraction per joule of sliding energy (at t_opt)  [FIT, see ABRASION_STEP;
+    # was 0.5e-7 [EST], which wore fp-88's tyres ~2x too fast at the real race temperatures]
     wear_temp_scale: float = 30.0  # wear doubles roughly every 21 deg C above t_opt  [EST]
     wear_grip_loss: float = 0.10  # linear grip loss over the useful life  [EST]
     cliff: float = 0.75  # wear fraction where the cliff starts  [EST]
