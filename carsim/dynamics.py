@@ -123,9 +123,11 @@ class Car2D:
             self.env.pressure_pa = pressure_at_altitude(altitude)
         self.cond = conditions
         self.compound = COMPOUNDS[compound]
-        # Each compound has its own temperature window and wear rate.
+        # Each compound has its own temperature window and wear rate; abrasive asphalt wears the tyres faster.
+        abrasion = getattr(getattr(conditions, "track", None), "abrasion", thermal.ABRASION_REF)
         self.thermal = dataclasses.replace(self.p.thermal, t_opt=self.compound.t_opt,
-                                           wear_rate=self.p.thermal.wear_rate * self.compound.wear_factor)
+                                           wear_rate=self.p.thermal.wear_rate * self.compound.wear_factor
+                                           * thermal.abrasion_factor(abrasion))
         self.launch_rpm = launch_rpm
         self.state = State2D(rpm=self.p.engine.idle_rpm)
         c = self.p.chassis

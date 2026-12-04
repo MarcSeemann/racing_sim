@@ -50,6 +50,9 @@ class Track:
     grade: np.ndarray | None = None  # slope dz/ds (rad, small-angle), positive = uphill
     vert_curv: np.ndarray | None = None  # d(grade)/ds, 1/m: positive = dip (compression), negative = crest
     kerb_width: float = 1.5  # m of kerb outside each track edge
+    # Pirelli's asphalt abrasion rating, 1 (smooth) to 5 (very abrasive): scales the tyre wear rate (carsim.thermal).
+    # Real circuits get theirs in circuits.get_track; generated circuits keep the middle value.
+    abrasion: float = 3.0
     width_left: np.ndarray | None = None  # m from the centreline to the left edge, per sample
     width_right: np.ndarray | None = None  # m from the centreline to the right edge, per sample
     # Beyond the kerbs (carsim.runoff): run-off width (m) before the barrier on each side, and its

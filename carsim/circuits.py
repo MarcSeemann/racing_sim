@@ -12,6 +12,8 @@
 Real circuits come from surveyed data in carsim/data/tracks (see the README there for
 sources and licence).
 """
+import csv
+import functools
 from pathlib import Path
 
 import numpy as np
@@ -103,6 +105,25 @@ def sepang(elevation: bool = True) -> Track:
     return with_elevation(tr, "sepang") if elevation else tr
 
 
+ABRASION_FILE = DATA.parent / "pirelli_abrasion.csv"  # Pirelli's rating per circuit key, with the source of each
+
+
+@functools.cache
+def abrasion_ratings() -> dict:
+    """Pirelli's asphalt abrasion rating (1-5) per circuit key (f1_calendar keys), from ABRASION_FILE."""
+    with open(ABRASION_FILE) as f:
+        rows = csv.DictReader(line for line in f if not line.startswith("#"))
+        return {r["key"]: float(r["asphalt_abrasion"]) for r in rows}
+
+
+def abrasion_of(name: str) -> float:
+    """The asphalt abrasion of circuit `name`: Pirelli's rating for a real circuit (f1:<key>, monza, sepang), else
+    Track's default (the middle rating: generated circuits, and real ones Pirelli has not rated)."""
+    from .runoff import calendar_key
+    key = calendar_key(name)
+    return abrasion_ratings().get(key, Track.abrasion) if key else Track.abrasion
+
+
 NAMED = {"short": short_circuit, "test": long_circuit, "hill": hill_circuit, "monza": monza, "sepang": sepang}
 REAL = {"monza", "sepang"}  # circuits built from survey data
 
@@ -115,6 +136,7 @@ def get_track(name: str, runoff: bool = True) -> Track:
     if runoff:
         from .runoff import with_runoff
         tr = with_runoff(tr, name)
+    tr.abrasion = abrasion_of(name)
     return tr
 
 

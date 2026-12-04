@@ -12,6 +12,7 @@ venv/
 !carsim/data/tracks/*.csv
 !carsim/data/tracks/elevation/*.csv
 !carsim/data/tracks/pitlane/*.csv
+!carsim/data/pirelli_abrasion.csv
 /out/
 *.html
 !docs/**/*.html

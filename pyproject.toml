@@ -22,7 +22,7 @@ calibration = ["fastf1>=3.9", "pandas>=2.0"]
 packages = ["carsim"]
 
 [tool.setuptools.package-data]
-carsim = ["data/tracks/*"]
+carsim = ["data/tracks/*", "data/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

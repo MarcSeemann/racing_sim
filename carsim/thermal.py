@@ -18,9 +18,24 @@ Where the numbers come from (tag after each value):
             against real stint data and Pirelli's published figures (notebooks/LOG.md, tyre work, Nov 2026).
   [RULE]    a rule value, source on the line
   [DESIGN]  a model setting, not a property of a real tyre or track
+  [FIT]     fitted on real data, source on the line
 """
 import math
 from dataclasses import dataclass
+
+
+# Asphalt abrasion (Pirelli's 1-5 rating per circuit, Track.abrasion) scales the wear rate by ABRASION_STEP per
+# rating step away from ABRASION_REF. Fitted on real 2025 dry-race degradation against the rating (log-linear fit,
+# 20 races, 90 % bootstrap range 1.3-2.2: notebooks/LOG.md "Tyre wear per circuit", Dec 2026). The global wear_rate
+# below was calibrated on stints at circuits around the middle rating, so ABRASION_REF = 3 leaves it unchanged
+# there; 3 is also the median rating of the calendar.
+ABRASION_REF = 3.0  # [DESIGN]
+ABRASION_STEP = 1.7  # wear-rate factor per rating step  [FIT, source above]
+
+
+def abrasion_factor(rating: float) -> float:
+    """Wear-rate factor of an asphalt with this abrasion rating (1.0 at ABRASION_REF)."""
+    return ABRASION_STEP ** (rating - ABRASION_REF)
 
 
 @dataclass
