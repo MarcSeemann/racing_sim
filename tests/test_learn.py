@@ -456,10 +456,11 @@ def test_corner_apex_with_a_region_covered_by_the_next():
 
 
 def test_lr_and_sigma_reach_the_training_config(monkeypatch):
-    """--lr / --sigma end up in the TrainConfig that train() gets; zero is refused."""
+    """--lr / --sigma end up in the TrainConfig that train() gets; lr 0 (frozen) is fine, sigma 0 is refused."""
     seen = {}
     monkeypatch.setattr(learn, "train", lambda cfg, **kw: seen.setdefault("cfg", cfg))
     learn.main(["train", "--track", "short", "--lr", "0.01", "--sigma", "0.02", "--generations", "1"])
     assert (seen["cfg"].lr, seen["cfg"].sigma) == (0.01, 0.02)
-    with pytest.raises(ValueError, match="lr and sigma"):
-        learn._checked_config(learn.TrainConfig(track="short", lr=0.0), None)
+    learn._checked_config(learn.TrainConfig(track="short", lr=0.0), None)
+    with pytest.raises(ValueError, match="sigma > 0"):
+        learn._checked_config(learn.TrainConfig(track="short", sigma=0.0), None)

@@ -1235,8 +1235,8 @@ def _checked_config(cfg: TrainConfig, init_from: str | None) -> TrainConfig:
     if not 0.0 <= cfg.fast_corner_pace <= 1.2:
         raise ValueError(f"fast_corner_pace must be 0 (off) or a share of the lap model's speed (<= 1.2), "
                          f"not {cfg.fast_corner_pace}")
-    if not (cfg.lr > 0 and cfg.sigma > 0):
-        raise ValueError(f"lr and sigma must be > 0, not {cfg.lr} and {cfg.sigma}")
+    if cfg.lr < 0 or cfg.sigma <= 0:  # lr 0 = weights frozen (tests use it)
+        raise ValueError(f"lr must be >= 0 and sigma > 0, not {cfg.lr} and {cfg.sigma}")
     if not 0.0 <= cfg.assist_pace <= 1.5:
         raise ValueError(f"assist_pace must be in [0, 1.5], not {cfg.assist_pace}")
     src = init_from or cfg.init_from
