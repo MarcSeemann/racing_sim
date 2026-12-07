@@ -287,13 +287,13 @@ F1_2025 = {
 # Overall gear ratios (engine : wheel) of a 2025 car, gears 1-8: rpm x wheel radius / speed, median of the
 # full-throttle samples of the ten 2025 pole laps in each gear (OpenF1 car data, 2025 qualifying: Monza,
 # Silverstone, Monaco, Bahrain, Suzuka, Spa, Barcelona, Hungaroring, Austin, Zandvoort; tools/real_telemetry.py).
-# Gears 3-8 measured; 2 (5 samples) and 1 (none: qualifying laps never use it) continue the measured 3-8 step
-# (x1.161 per gear).  [DATA]
+# Gears 3-8 measured [DATA]; 2 (5 samples) and 1 (none: qualifying laps never use it) continue the measured 3-8
+# step (x1.161 per gear) [EST].
 GEARS_2025 = (13.72, 11.82, 10.18, 8.40, 7.16, 6.21, 5.44, 4.82)
 # Full-throttle torque (N m, ICE + MGU-K) of the 2025 car at Engine.rpm_points. Power reaches the fuel-flow limit
 # (100 kg/h) at ~10,500 rpm and stays there ("power effectively peaks at 10,500 rpm":
 # https://www.motorauthority.com/news/1138958_how-f1-engines-make-1-000-hp) [REPORTED]: a flat 735 kW from 10,500 to
-# 12,500 rpm, the old curve's peak [EST]; above, friction takes over (old curve) [EST]. With the measured gears the
+# 12,500 rpm, the old curve's peak [EST]; above 12,500 rpm it falls off much like the old curve [EST]. With the measured gears the
 # best upshift is then at ~12,200 rpm, as on the real pole laps (all below ~12,500 rpm, OpenF1); the old curve
 # (power still rising to 11,500) shifted at 13-14,000 rpm. notebooks/LOG.md "Physics check" (Dec 2026).
 TORQUE_2025 = (300, 420, 520, 600, 668, 610, 561, 495, 380)
@@ -377,6 +377,10 @@ def f1_2026(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
     active aero (straight mode in the aero zones). Plus fuel."""
     from .powertrain import RPM_TO_RADS
     p = f1_2025(fuel_kg, downforce=downforce, **kw)
+    # The 2026 car keeps the generic gears and aero reference heights it was calibrated with (docs/calibration);
+    # the Dec 2026 physics check refitted only the 2025 car.
+    p.gearbox.ratios = Gearbox().ratios
+    p.aero.ride_height_ref, p.aero.rear_height_ref = Aero().ride_height_ref, Aero().rear_height_ref
     c, r = p.chassis, F1_2026
     c.mass = r["min_mass_kg"]
     c.wheelbase = r["max_wheelbase_m"]

@@ -8,7 +8,8 @@ For each calendar circuit: the fastest lap of `year`'s qualifying (all drivers),
 with the driver and lap time. Downloads are cached as JSON in the same folder as stint_check's OpenF1 cache.
 
 Limits of the data (OpenF1 docs, https://openf1.org/#car-data): the samples are not evenly spaced, about 270 ms
-apart, so peak accelerations computed from them are smoothed; brake is on/off only.
+apart, so peak accelerations computed from them are smoothed; brake is on/off only. OpenF1's laps carry no
+"deleted" flag: the fastest lap could be one later deleted for track limits, so check lap_s against the official pole.
 """
 import argparse
 import csv
@@ -47,13 +48,13 @@ def pole_lap(year: int, key: str):
     car = _openf1("car_data", f"{sk}_{drv}_car_{best['lap_number']}", **window)
     loc = _openf1("location", f"{sk}_{drv}_loc_{best['lap_number']}", **window)
     lt = np.array([(_time(p["date"]) - t0).total_seconds() for p in loc])
-    rows = []
-    for c in car:
-        t = (_time(c["date"]) - t0).total_seconds()
-        rows.append({"t": round(t, 3), "kmh": c["speed"], "rpm": c["rpm"], "gear": c["n_gear"],
-                     "throttle": c["throttle"], "brake": c["brake"], "drs": c["drs"],
-                     **{a: round(float(np.interp(t, lt, [p[a] for p in loc])) / 10.0, 2) if len(lt) else ""
-                        for a in ("x", "y", "z")}})
+    ct = np.array([(_time(c["date"]) - t0).total_seconds() for c in car])
+    pos = {a: np.round(np.interp(ct, lt, [p[a] for p in loc]) / 10.0, 2) if len(lt) else [""] * len(ct)
+           for a in ("x", "y", "z")}
+    rows = [{"t": round(float(t), 3), "kmh": c["speed"], "rpm": c["rpm"], "gear": c["n_gear"],
+             "throttle": c["throttle"], "brake": c["brake"], "drs": c["drs"],
+             **{a: (float(pos[a][i]) if len(lt) else "") for a in pos}}
+            for i, (t, c) in enumerate(zip(ct, car))]
     return drv, dur, rows
 
 

@@ -173,10 +173,10 @@ def drive_laps(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, a
     """sim_stint's drive, returning (lap rows, telemetry rows). telemetry=True also keeps the car's full
     telemetry row (Car2D.step: forces, temperatures, wear, rpm, fuel...) once per control step (CONTROL_DT),
     plus "lap" (laps completed so far); otherwise the telemetry list stays empty.
-    `key` may also name a non-calendar circuit with a prefix ("monza", "power:3")."""
+    `key` may also name any circuit by its full name ("power:3"); a bare key is the calendar's f1:<key>."""
     from carsim import learn
     from carsim.dynamics import WHEELS
-    name = key if ":" in key or key == "monza" else f"f1:{key}"
+    name = key if ":" in key else f"f1:{key}"
     track = learn._track(name)
     hidden = learn._run_hidden(run)
     theta = learn.adapt_theta(np.load(run / "policy.npy"), hidden, learn._saved_obs_names(run))[0]
