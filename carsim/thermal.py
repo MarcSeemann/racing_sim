@@ -51,6 +51,9 @@ class ThermalParams:
     slide_heat_share: float = 0.35  # share of sliding power that enters the tyre  [EST]
     flex_coeff: float = 0.016  # core heating = coeff * Fz * v (W)  [EST]
 
+    # t_opt checked (notebooks/LOG.md "Physics check" (Dec 2026)): Pirelli's latest published working ranges (2019) are C1 110-140, C2 110-135, C3 105-135,
+    # C4 90-120, C5 85-115 C (https://press.pirelli.com/whats-new-with-pirellis-2019-formula-1-tyres/). 100 C sits in
+    # the soft compounds' range, below the hard ones'; simulated race stints run the tread at ~78-94 C (figure 05).
     t_opt: float = 100.0  # deg C, peak-grip tread temperature  [EST]
     t_window: float = 30.0  # deg C, hot side of the window  [EST]
     t_window_cold: float = 45.0  # deg C, cold side: a cold tyre loses grip more gently than an overheated one  # deg C, half-width of the window  [EST]

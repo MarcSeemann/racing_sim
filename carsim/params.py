@@ -9,8 +9,10 @@ Where each number comes from (tag after the value):
              https://www.fia.com/sites/default/files/documents/fia_2025_formula_1_technical_regulations_-_issue_03_-_2025-04-07.pdf
   [DOC26]    2026 rules as reported by F1 and the teams: sources listed in docs/car_2026.md
   [CAL]      fitted to the 2025 / 2026 pole laps: docs/calibration/2025.md
+  [DATA]     measured from real 2025 telemetry (OpenF1, https://openf1.org; how: on the line, figures in
+             notebooks/figures/physics/, notebooks/LOG.md "Physics check", Dec 2026)
   [STD]      physical constant or standard atmosphere (ISO 2533)
-  [REPORTED] widely reported, but not found in a primary source (see the note on the line)
+  [REPORTED] widely reported or from a manufacturer's statement in the press, not a primary source (see the line)
   [EST]      estimate: a plausible value for a modern single-seater, not from a published source; the
              overall car is checked against real lap times by the calibration ([CAL])
   [DESIGN]   a model setting, not a property of a real car
@@ -31,8 +33,12 @@ class Engine:
     # Full-throttle torque curve (rpm -> N m), combined ICE + hybrid deployment.
     rpm_points: tuple = (3000, 5000, 7000, 9000, 10500, 11500, 12500, 13500, 15000)  # [EST]
     torque_points: tuple = (300, 420, 520, 600, 620, 610, 560, 500, 380)  # [EST] peaks at ~735 kW at 11500-12500 rpm
+    # Checked (notebooks/LOG.md "Physics check" (Dec 2026)): reported 2025 power is an ICE of ~850-900 hp plus the 120 kW MGU-K, i.e. ~755-790 kW
+    # (https://www.motorauthority.com/news/1138958_how-f1-engines-make-1-000-hp), so the curve may be ~3-7 % low;
+    # the fuel-flow limit makes power peak from ~10,500 rpm, and real 2025 pole laps never pass ~12,500 rpm
+    # (OpenF1). Full-throttle acceleration over 150-340 km/h matches the real laps (figure 01).
     idle_rpm: float = 4000.0  # [EST]
-    rev_limit_rpm: float = 15000.0  # [EST]
+    rev_limit_rpm: float = 15000.0  # [REPORTED] the rules allow 15,000 rpm (https://www.motorauthority.com/news/1138958_how-f1-engines-make-1-000-hp)
     # Engine braking torque at closed throttle, scales with rpm fraction.
     engine_brake_torque: float = 60.0  # [EST]
     inertia: float = 0.04  # kg m^2, crankshaft + flywheel, seen at the crank  [EST]
@@ -48,7 +54,8 @@ class Gearbox:
     ratios: tuple = (4.25, 3.547, 2.96, 2.47, 2.062, 1.72, 1.437, 1.20)  # [EST]
     final_drive: float = 4.0  # [EST]
     efficiency: float = 0.92  # crank-to-wheel  [EST]
-    shift_time: float = 0.03  # s of torque interruption per shift  [EST]
+    shift_time: float = 0.03  # s of torque interruption per shift  [EST] (real "seamless" gearboxes cut less: the simulated
+    # car's acceleration dips at each shift, the real laps' do not, figure 01; ~4 Hz data cannot resolve a 30 ms gap)
 
 
 @dataclass
@@ -175,10 +182,12 @@ class Brakes:
     h_base: float = 5.0  # W/K to the air at standstill  [EST]
     h_per_ms: float = 1.0  # W/K per m/s through the brake ducts (time constant ~20 s at 250 km/h)  [EST]
     start_temp: float = 450.0  # deg C at the start (already warm; set lower for an out-lap)  [EST]
-    t_cold: float = 350.0  # below this the carbon loses bite  [EST]
+    # Below t_cold the carbon loses bite. Brembo: the best temperature at the start of braking is "from 200-250 to
+    # 500-550 degrees" (Brembo engineer in The Race: https://the-race.com/promoted/how-brembo-tailors-brakes-for-all-11-f1-teams)
+    t_cold: float = 250.0  # [REPORTED] (was 350 [EST])
     cold_floor_temp: float = 100.0  # temperature of the cold_mu value  [EST]
     cold_mu: float = 0.65  # friction factor of a stone-cold brake  [EST]
-    t_hot: float = 1000.0  # above this the brake fades  [EST]
+    t_hot: float = 1000.0  # above this the brake fades  [REPORTED] peaks ~1000 C (Jalopnik: https://jalopnik.com/1962265/formula-1-brembo-brakes-factory/), up to 1200 C (The Race)
     fade_per_100k: float = 0.10  # friction lost per 100 K over t_hot  [EST]
     min_mu: float = 0.5  # [EST]
 
@@ -275,16 +284,40 @@ F1_2025 = {
     "max_fuel_kg": 110.0,  # [REPORTED] not in the 2025 rules' text, which limit the fuel flow to 100 kg/h [FIA25 5.2.3]
 }
 
+# Overall gear ratios (engine : wheel) of a 2025 car, gears 1-8: rpm x wheel radius / speed, median of the
+# full-throttle samples of the ten 2025 pole laps in each gear (OpenF1 car data, 2025 qualifying: Monza,
+# Silverstone, Monaco, Bahrain, Suzuka, Spa, Barcelona, Hungaroring, Austin, Zandvoort; tools/real_telemetry.py).
+# Gears 3-8 measured; 2 (5 samples) and 1 (none: qualifying laps never use it) continue the measured 3-8 step
+# (x1.161 per gear).  [DATA]
+GEARS_2025 = (13.72, 11.82, 10.18, 8.40, 7.16, 6.21, 5.44, 4.82)
+# Full-throttle torque (N m, ICE + MGU-K) of the 2025 car at Engine.rpm_points. Power reaches the fuel-flow limit
+# (100 kg/h) at ~10,500 rpm and stays there ("power effectively peaks at 10,500 rpm":
+# https://www.motorauthority.com/news/1138958_how-f1-engines-make-1-000-hp) [REPORTED]: a flat 735 kW from 10,500 to
+# 12,500 rpm, the old curve's peak [EST]; above, friction takes over (old curve) [EST]. With the measured gears the
+# best upshift is then at ~12,200 rpm, as on the real pole laps (all below ~12,500 rpm, OpenF1); the old curve
+# (power still rising to 11,500) shifted at 13-14,000 rpm. notebooks/LOG.md "Physics check" (Dec 2026).
+TORQUE_2025 = (300, 420, 520, 600, 668, 610, 561, 495, 380)
+
 # Downforce trims: (ClA, CdA, front balance) of a 2022-2025 car: "low" is a Monza wing, "high" a
 # Monaco/Hungary wing. Calibrated (docs/calibration/2025.md) against the 2025 pole laps with the
 # lap-time model: x1.25 downforce and x1.45 drag on the first estimates (which were 21 % too slow);
 # Monza top speed ~356 km/h with DRS, ~5-6 g at 300 km/h, downforce = weight at ~185 km/h.
+# High wing's drag refitted (Dec 2026) to the real 2025 pole-lap top speeds at the circuits that run it (Barcelona,
+# Hungaroring, Zandvoort; OpenF1): 1.89 left the lap model 17 km/h short of them on average; the best fit, ~1.58,
+# would have less drag than the medium wing, so the high wing takes 1.62, just above it (top speeds ~2 km/h short)
+# and Barcelona / Hungaroring now ~0 % of pole (were +1.5 / +1.0 %). The data may also mean those circuits run less
+# wing than our "high" trim. Fit: notebooks/cache/physics_2026-12-07/fit_high_drag.py.
 TRIMS = {  # [CAL]
-    "low": (4.00, 1.23, 0.41), "medium": (5.00, 1.60, 0.42), "high": (5.88, 1.89, 0.43)}
+    "low": (4.00, 1.23, 0.41), "medium": (5.00, 1.60, 0.42), "high": (5.88, 1.62, 0.43)}
 # Tyres of the calibrated car: more grip at low load, falling off faster with load (real slicks are
 # strongly load-sensitive); braking grip rises less than cornering grip (peak braking ~5-6 g).
 TYRE_2025 = {  # [CAL]
     "lateral_mu0": 2.38, "longitudinal_mu0": 2.10, "load_sensitivity": -0.25}
+# Ride heights at which the trims' ClA applies. The calibration's lap model has no ride height, so ClA must be the
+# downforce of the dynamic car where the corners are: its ride heights at 170-220 km/h (median of a driven lap of
+# Silverstone: front 29 mm, rear 63 mm). The generic 20 / 40 mm gave the dynamic car only 83-96 % of the
+# calibrated downforce in corners (notebooks/LOG.md "Physics check", Dec 2026).  [CAL]
+AERO_REF_HEIGHTS_2025 = (0.030, 0.065)  # front, rear (m)
 
 
 def f1_2025(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
@@ -300,7 +333,10 @@ def f1_2025(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
     c.track_rear = r["max_width_m"] - r["tyre_width_m"][1]  # 1.595 m
     p.fuel.capacity_kg = r["max_fuel_kg"]
     p.fuel.start_kg = fuel_kg
+    p.gearbox.ratios = tuple(g / p.gearbox.final_drive for g in GEARS_2025)
+    p.engine.torque_points = TORQUE_2025
     p.aero.ClA, p.aero.CdA, p.aero.front_balance = TRIMS[downforce]
+    p.aero.ride_height_ref, p.aero.rear_height_ref = AERO_REF_HEIGHTS_2025
     p.tyres.lateral.mu0 = TYRE_2025["lateral_mu0"]
     p.tyres.longitudinal.mu0 = TYRE_2025["longitudinal_mu0"]
     p.tyres.load_sensitivity = TYRE_2025["load_sensitivity"]
@@ -354,7 +390,7 @@ def f1_2026(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
     p.aero.active_aero = True
     # Engine: the 2025 curve's shape scaled to a ~400 kW ICE, plus up to 350 kW of MGU-K.
     e, rpm = p.engine, np.asarray(p.engine.rpm_points, float)
-    t25 = np.asarray(e.torque_points, float)
+    t25 = np.asarray(Engine().torque_points, float)  # the shape the 2026 car was calibrated with (docs/calibration)
     omega = rpm * RPM_TO_RADS
     ers25 = np.minimum(120e3 / omega, 0.5 * t25)
     ice = t25 - ers25

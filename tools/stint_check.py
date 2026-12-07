@@ -17,6 +17,7 @@ the same way, so what is left is the tyres (plus track evolution on the real sid
 import argparse
 import csv
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +52,7 @@ ALLOCATION_2025 = {
 
 OPENF1 = "https://api.openf1.org/v1"
 UA = {"User-Agent": "carsim-track-builder/0.1"}
+OPENF1_PAUSE_S = 2.0  # wait after each download: OpenF1's free tier answers 429 to quick bursts [DESIGN]
 # How OpenF1 names the circuit of each calendar key (its `circuit_short_name`).
 OPENF1_NAME = {
     "melbourne": "Melbourne", "shanghai": "Shanghai", "suzuka": "Suzuka", "bahrain": "Sakhir", "jeddah": "Jeddah",
@@ -77,6 +79,7 @@ def _openf1(endpoint: str, cache_name: str, **query):
         data = urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60).read()
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(data)
+        time.sleep(OPENF1_PAUSE_S)
     return json.loads(f.read_text())
 
 
@@ -162,9 +165,18 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, ad
     f1:<key> from the line with `fuel_kg` on board, tyres from the blankets; one row per lap. adaptive: force the
     adaptive guide on or off (None: as the run was trained). temps: (air, track) deg C for the stint
     (see race_temps); None keeps the training weather (Weather.dry(): 22 C air, about 36 C track)."""
+    return drive_laps(key, laps, run, fuel_kg, adaptive, compound, temps, log=log)[0]
+
+
+def drive_laps(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, adaptive: bool | None = None,
+               compound: str = "slick", temps: tuple | None = None, telemetry: bool = False, log=print):
+    """sim_stint's drive, returning (lap rows, telemetry rows). telemetry=True also keeps the car's full
+    telemetry row (Car2D.step: forces, temperatures, wear, rpm, fuel...) once per control step (CONTROL_DT),
+    plus "lap" (laps completed so far); otherwise the telemetry list stays empty.
+    `key` may also name a non-calendar circuit with a prefix ("monza", "power:3")."""
     from carsim import learn
     from carsim.dynamics import WHEELS
-    name = f"f1:{key}"
+    name = key if ":" in key or key == "monza" else f"f1:{key}"
     track = learn._track(name)
     hidden = learn._run_hidden(run)
     theta = learn.adapt_theta(np.load(run / "policy.npy"), hidden, learn._saved_obs_names(run))[0]
@@ -183,12 +195,14 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, ad
     car.set_speed(cfg.start_speed)
     s.gear = learn._start_gear(car, cfg.start_speed)
     n_sub = max(int(round(learn.CONTROL_DT / cfg.phys_dt)), 1)
-    i, last_s, lap_start, rows = 0, float(track.s[0]), 0.0, []
+    i, last_s, lap_start, rows, tele = 0, float(track.s[0]), 0.0, [], []
     while s.t < cfg.max_time and len(rows) < laps:
         i = track.nearest(s.x, s.y, i)
         inp = learn.controls(policy.act(learn.observe(car, track, i)), car, track, i)
-        for _ in range(n_sub):
-            car.step(inp, cfg.phys_dt, row=False)
+        for k in range(n_sub):
+            r = car.step(inp, cfg.phys_dt, row=telemetry and k == n_sub - 1)
+        if telemetry:
+            tele.append({**r, "lap": len(rows)})
         i = track.nearest(s.x, s.y, i)
         if track.s[i] - last_s < -track.length / 2:  # crossed the line
             ty = s.tyres
@@ -207,7 +221,7 @@ def sim_stint(key: str, laps: int, run: Path, fuel_kg: float = START_FUEL_KG, ad
         if "barrier" in car.surfaces or car.offtrack_time > learn.DSQ_OFFTRACK_S:
             log(f"{key}: crashed or disqualified on lap {len(rows) + 1} at {track.s[i]:.0f} m", flush=True)
             break
-    return rows
+    return rows, tele
 
 
 def _write(rows, out: Path):

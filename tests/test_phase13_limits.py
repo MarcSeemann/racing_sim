@@ -92,7 +92,7 @@ def test_carbon_brakes_have_a_temperature_window():
     b = CarParams().brakes
     assert brake_friction(b, 600.0) == 1.0
     assert brake_friction(b, 100.0) == pytest.approx(b.cold_mu)
-    assert brake_friction(b, 250.0) < 1.0
+    assert brake_friction(b, b.t_cold - 50.0) < 1.0
     assert brake_friction(b, 1200.0) < 1.0
     assert brake_friction(b, 3000.0) == pytest.approx(b.min_mu)
 
