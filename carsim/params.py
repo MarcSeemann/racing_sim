@@ -17,6 +17,7 @@ Where each number comes from (tag after the value):
              overall car is checked against real lap times by the calibration ([CAL])
   [DESIGN]   a model setting, not a property of a real car
 """
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -182,6 +183,12 @@ class Brakes:
     h_base: float = 5.0  # W/K to the air at standstill  [EST]
     h_per_ms: float = 1.0  # W/K per m/s through the brake ducts (time constant ~20 s at 250 km/h)  [EST]
     start_temp: float = 450.0  # deg C at the start (already warm; set lower for an out-lap)  [EST]
+    # Brake heat soaks through the wheel rim into the tyre: teams use it to warm the fronts and duct it away at the
+    # rear; "roughly every 10 C of rim temperature adds about 1 C to the tyre" (Formula1.com Tech Tuesday on brake
+    # ducts: https://www.formula1.com/en/latest/article/tech-tuesday-the-very-different-red-bull-ferrari-and-mercedes-solutions-to.4g7wKT5yJCzEwqJtXfDkCN).
+    # Modelled as one conductance from the disc to the tyre's core: 5 W/K gives ~0.045 C of tyre per C of disc
+    # against the core's other heat paths, i.e. ~0.1 per C of a rim halfway between disc and tyre.  [EST]
+    rim_conductance: float = 5.0  # W/K
     # Below t_cold the carbon loses bite. Brembo: the best temperature at the start of braking is "from 200-250 to
     # 500-550 degrees" (Brembo engineer in The Race: https://the-race.com/promoted/how-brembo-tailors-brakes-for-all-11-f1-teams)
     t_cold: float = 250.0  # [REPORTED] (was 350 [EST])
@@ -299,25 +306,47 @@ GEARS_2025 = (13.72, 11.82, 10.18, 8.40, 7.16, 6.21, 5.44, 4.82)
 TORQUE_2025 = (300, 420, 520, 600, 668, 610, 561, 495, 380)
 
 # Downforce trims: (ClA, CdA, front balance) of a 2022-2025 car: "low" is a Monza wing, "high" a
-# Monaco/Hungary wing. Calibrated (docs/calibration/2025.md) against the 2025 pole laps with the
-# lap-time model: x1.25 downforce and x1.45 drag on the first estimates (which were 21 % too slow);
-# Monza top speed ~356 km/h with DRS, ~5-6 g at 300 km/h, downforce = weight at ~185 km/h.
+# Monaco/Hungary wing. First calibrated (docs/calibration/2025.md, Nov 2026) against the 2025 pole lap times with the
+# lap-time model; drag from the top speeds. ClA x1.52 (Dec 2026): downforce = weight (795 kg) at ~150 km/h, as Mercedes
+# states (https://mercedesamgf1.com/news/feature-downforce-in-formula-one-explained; was ~185 km/h), and ~4x the
+# weight at 300 km/h ("three or four times", Mercedes' Mike Elliott, same claim) [REPORTED]; other estimates put the
+# crossover at 110-165 km/h. With the racing line fixed (racing_line.py), the real pole laps' speed traces
+# (OpenF1 positions projected on the line) barely pin ClA down (RMS within 0.2 % from x1.4 to x2.4), so the
+# published figure sets it and the tyres' grip is fitted with it (TYRE_2025): notebooks/cache/physics_2026-12-07/
+# fit_trace.py, notebooks/LOG.md "Physics check, part 2", Dec 2026.
 # High wing's drag refitted (Dec 2026) to the real 2025 pole-lap top speeds at the circuits that run it (Barcelona,
 # Hungaroring, Zandvoort; OpenF1): 1.89 left the lap model 17 km/h short of them on average; the best fit, ~1.58,
 # would have less drag than the medium wing, so the high wing takes 1.62, just above it (top speeds ~2 km/h short)
 # and Barcelona / Hungaroring now ~0 % of pole (were +1.5 / +1.0 %). The data may also mean those circuits run less
 # wing than our "high" trim. Fit: notebooks/cache/physics_2026-12-07/fit_high_drag.py.
-TRIMS = {  # [CAL]
-    "low": (4.00, 1.23, 0.41), "medium": (5.00, 1.60, 0.42), "high": (5.88, 1.62, 0.43)}
-# Tyres of the calibrated car: more grip at low load, falling off faster with load (real slicks are
-# strongly load-sensitive); braking grip rises less than cornering grip (peak braking ~5-6 g).
+TRIMS = {  # ClA [REPORTED + CAL], CdA [CAL], balance [EST]
+    "low": (6.08, 1.23, 0.41), "medium": (7.60, 1.60, 0.42), "high": (8.94, 1.62, 0.43)}
+# Tyres of the calibrated car, fitted (Dec 2026) with the downforce above to the speed traces of the ten 2025 pole
+# laps (lap model on the racing line, wheels allowed to the white line): mu0 x0.835 on the Nov 2026 calibration's
+# 2.38 / 2.10 (one factor for both directions) and load sensitivity -0.15, i.e. grip down 15 % per doubling of load,
+# inside the published 7-19 % (Wikipedia, Tire load sensitivity; Milliken: -12 %) (was -0.25, which with too little
+# downforce made slow corners too fast and fast ones too slow). Speed-trace error 8.3 -> 7.8 %, the lap model 1.7 %
+# faster than the poles on average (it drives perfectly). Fit: notebooks/cache/physics_2026-12-07/fit_trace.py.
 TYRE_2025 = {  # [CAL]
-    "lateral_mu0": 2.38, "longitudinal_mu0": 2.10, "load_sensitivity": -0.25}
+    "lateral_mu0": 1.99, "longitudinal_mu0": 1.75, "load_sensitivity": -0.15,
+    # Slip angle of peak cornering force: published figures for F1 / racing slicks run from ~3 deg (P. Wright,
+    # Formula 1 Technology, via Wikipedia "Tire load sensitivity"; "3-4 deg" for modern slicks, Autosport forum)
+    # to 5-7 deg (Wright as quoted on the Autosport forum; Milliken's racing tyre 5.6-6.7 deg; ~6 deg,
+    # http://www.racer.nl/reference/pacejka.htm). The middle of that range; was 7 deg, the top of it.  [EST]
+    "lateral_peak_slip_deg": 5.0}
+# The tyres the 2026 car was calibrated with (docs/calibration, Nov 2026): it keeps them (not refitted).
+TYRE_2026_BASE = {"lateral_mu0": 2.38, "longitudinal_mu0": 2.10, "load_sensitivity": -0.25,  # [CAL]
+                  "lateral_peak_slip_deg": 7.0}  # [EST]
 # Ride heights at which the trims' ClA applies. The calibration's lap model has no ride height, so ClA must be the
 # downforce of the dynamic car where the corners are: its ride heights at 170-220 km/h (median of a driven lap of
 # Silverstone: front 29 mm, rear 63 mm). The generic 20 / 40 mm gave the dynamic car only 83-96 % of the
-# calibrated downforce in corners (notebooks/LOG.md "Physics check", Dec 2026).  [CAL]
+# calibrated downforce in corners (notebooks/LOG.md "Physics check", Dec 2026). The springs (SUSPENSION_2025) are
+# sized so that these ride heights hold with the Dec 2026 downforce.  [CAL]
 AERO_REF_HEIGHTS_2025 = (0.030, 0.065)  # front, rear (m)
+# Heave stiffness (front, rear axle; N/m) of the 2025 car: the generic 500 / 300 kN/m x1.52, with the downforce
+# (a team sizes the springs to its downforce), so the car sits at the same heights at speed as before the Dec 2026
+# downforce change: with the old springs it sank to the floor's stall height at ~300 km/h.  [EST]
+SUSPENSION_2025 = (760e3, 456e3)
 
 
 def f1_2025(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
@@ -337,9 +366,11 @@ def f1_2025(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
     p.engine.torque_points = TORQUE_2025
     p.aero.ClA, p.aero.CdA, p.aero.front_balance = TRIMS[downforce]
     p.aero.ride_height_ref, p.aero.rear_height_ref = AERO_REF_HEIGHTS_2025
+    c.heave_stiffness_front, c.heave_stiffness_rear = SUSPENSION_2025
     p.tyres.lateral.mu0 = TYRE_2025["lateral_mu0"]
     p.tyres.longitudinal.mu0 = TYRE_2025["longitudinal_mu0"]
     p.tyres.load_sensitivity = TYRE_2025["load_sensitivity"]
+    p.tyres.lateral.peak_slip = math.radians(TYRE_2025["lateral_peak_slip_deg"])
     return p
 
 
@@ -377,10 +408,12 @@ def f1_2026(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
     active aero (straight mode in the aero zones). Plus fuel."""
     from .powertrain import RPM_TO_RADS
     p = f1_2025(fuel_kg, downforce=downforce, **kw)
-    # The 2026 car keeps the generic gears and aero reference heights it was calibrated with (docs/calibration);
+    # The 2026 car keeps the generic gears, aero reference heights and springs it was calibrated with (docs/calibration);
     # the Dec 2026 physics check refitted only the 2025 car.
     p.gearbox.ratios = Gearbox().ratios
     p.aero.ride_height_ref, p.aero.rear_height_ref = Aero().ride_height_ref, Aero().rear_height_ref
+    p.chassis.heave_stiffness_front, p.chassis.heave_stiffness_rear = (Chassis().heave_stiffness_front,
+                                                                         Chassis().heave_stiffness_rear)
     c, r = p.chassis, F1_2026
     c.mass = r["min_mass_kg"]
     c.wheelbase = r["max_wheelbase_m"]
@@ -389,8 +422,10 @@ def f1_2026(fuel_kg: float = 0.0, downforce: str = "medium", **kw) -> CarParams:
     c.track_rear = r["max_width_m"] - r["tyre_width_m"][1]
     p.fuel.capacity_kg = r["max_fuel_kg"]
     p.aero.ClA, p.aero.CdA, p.aero.front_balance = TRIMS_2026[downforce]
-    p.tyres.lateral.mu0 *= TYRE_GRIP_2026
-    p.tyres.longitudinal.mu0 *= TYRE_GRIP_2026
+    p.tyres.lateral.mu0 = TYRE_2026_BASE["lateral_mu0"] * TYRE_GRIP_2026
+    p.tyres.longitudinal.mu0 = TYRE_2026_BASE["longitudinal_mu0"] * TYRE_GRIP_2026
+    p.tyres.load_sensitivity = TYRE_2026_BASE["load_sensitivity"]
+    p.tyres.lateral.peak_slip = math.radians(TYRE_2026_BASE["lateral_peak_slip_deg"])
     p.aero.active_aero = True
     # Engine: the 2025 curve's shape scaled to a ~400 kW ICE, plus up to 350 kW of MGU-K.
     e, rpm = p.engine, np.asarray(p.engine.rpm_points, float)

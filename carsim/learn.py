@@ -72,6 +72,7 @@ from .f1_calendar import is_calendar
 from .params import CarParams, race_car
 from .racing_line import cached_racing_line
 from .aero_zones import zones as aero_zones
+from .thermal import TyreThermalState
 from .track_memory import LOOKAHEAD_NAMES, MEMORY_NAMES, lookahead, memory
 from .vehicle import Inputs
 
@@ -83,10 +84,13 @@ RUNS_DIR = Path(os.environ.get("CARSIM_RUNS", "ai_runs"))
 # Bumped whenever the car's physics changes enough that old drivers/scores are not comparable:
 # a saved run with another version is archived (see _load_start). 2 = phase 13 limits, 3 = phase 14
 # suspension, kerbs, camber, LSD, ERS.
-PHYSICS_VERSION = 7  # 4 = run-off, barriers, track limits; 5 = car calibrated to the 2025 poles (aero, tyres);
+PHYSICS_VERSION = 8  # 4 = run-off, barriers, track limits; 5 = car calibrated to the 2025 poles (aero, tyres);
 # 6 = kerbs only in corners, mapped run-off surfaces, dirty tyres, published elevation ranges;
 # 7 = physics check against real 2025 data: measured gears, fuel-flow power curve, aero reference ride heights,
 # high-wing drag from top speeds, carbon brakes bite from 250 C (and the tyre wear refit of the abrasion branch)
+# 8 = racing line re-linearized (no longer tighter than the centreline in hairpins), lap model to the track edges,
+# grip refitted to the real pole speed traces (downforce from Mercedes' figure, stiffer springs), 5 deg peak slip,
+# brake heat into the tyre through the rim, tyres from the line as after an out-lap
 RUBBER_LINE_STEP = 16  # racing-line resolution (samples) used to place the rubber in training
 
 # Observation layout, by name: a checkpoint saved with an older layout is mapped onto this one
@@ -450,7 +454,9 @@ class EpisodeConfig:
     realistic: bool = True  # False: the old training car (no fuel, tyres always optimal, no kerbs/grass)
     fuel_kg: float = 40.0
     compound: str = "slick"  # tyre compound (carsim.conditions.COMPOUNDS: C1-C6, intermediate, wet, slick)
-    tyre_temp: float | None = None  # deg C for all four tyres; None = straight off the blankets
+    # deg C for all four tyres; None = as at the line after an out-lap from the 70 C blankets
+    # (thermal.ThermalParams.outlap_front / outlap_rear), as for a real qualifying lap
+    tyre_temp: float | None = None
     brake_temp: float | None = None  # deg C; None = the car's default start temperature
     rubber: float = 2e6  # rubber on the racing line (J per bin), as in the 3D view
     downforce: str = "medium"  # wing trim: "low" (Monza), "medium", "high"
@@ -473,6 +479,8 @@ def make_car(track, cfg: EpisodeConfig, i: int = 0):
     if cfg.tyre_temp is not None:
         for ts in car.state.tyres:
             ts.t_surface, ts.t_core = cfg.tyre_temp, cfg.tyre_temp - 5.0
+    elif car.p.tyre_thermals and car.compound.name not in ("intermediate", "wet"):  # fitted on slicks; fl fr rl rr
+        car.state.tyres = [TyreThermalState.after_outlap(car.thermal, front=k < 2) for k in range(4)]
     if cfg.brake_temp is not None:
         car.state.brake_temp = [cfg.brake_temp] * 4
     return car
@@ -1056,8 +1064,8 @@ def practice_runs(cfg: TrainConfig, rng, gen: int) -> list:
     else:
         names = cfg.track_list()
         line_track, line_laps = names[gen % len(names)], cfg.laps
-    # The run from the line covers `laps` laps like the real test (rolling start, tyres off the
-    # blankets): laps 2 and 3 start with different momentum and warmer tyres than lap 1.
+    # The run from the line covers `laps` laps like the real test (rolling start, tyres as after an
+    # out-lap): laps 2 and 3 start with different momentum and warmer tyres than lap 1.
     L = _track(line_track).length
     runs = [EpisodeConfig(track=line_track, max_time=default_max_time(line_track, line_laps), start_s=0.0,
                           start_speed=ep.start_speed, max_distance=line_laps * L,

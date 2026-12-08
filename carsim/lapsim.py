@@ -27,7 +27,10 @@ from .powertrain import RPM_TO_RADS, full_throttle_torque, overall_ratio
 # The car-only line: as close to the edges as a real car goes (its centre 0.5 m inside the white
 # line: a wheel on the kerb), solved on points 8 m apart. Finer points let the line follow the
 # few-metre wiggles of the surveyed centreline, which no car follows; they cost ~5 % of lap time.
-LINE_MARGIN, LINE_STEP = 0.5, 8
+# The lap model's racing line may run right to the track edges: a car is within track limits while part of it is
+# on the track (a lap only counts as a violation in learn.py when all four wheels are past the white line), and the
+# real 2025 pole laps run to within ~0 m of the edges in the corners (OpenF1 positions, path_check.py; Dec 2026).
+LINE_MARGIN, LINE_STEP = 0.0, 8  # m, samples  [RULE] / [DESIGN]
 
 
 def wheel_power_curve(p: CarParams, v_max: float = 130.0, n: int = 260):

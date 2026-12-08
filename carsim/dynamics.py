@@ -463,6 +463,9 @@ class Car2D:
         """Tyre temperatures (sliding heats, water and grass cool, the surface picks up dirt) and brake disc
         temperatures (braking power in, air cooling that grows with speed)."""
         s, env, cond, bk = self.state, self.env, self.cond, self.p.brakes
+        # brake -> rim -> tyre core (W per corner), taken out of the brake below
+        rim = [bk.rim_conductance * (s.brake_temp[i] - s.tyres[i].t_core) if bk.thermal and self.p.tyre_thermals
+               else 0.0 for i in range(4)]
         if self.p.tyre_thermals:
             for i in range(4):
                 wet = cond.sp.water_cooling * depth[i] * math.sqrt(s.speed) if cond is not None else 0.0
@@ -471,12 +474,13 @@ class Car2D:
                         wet += self.thermal.offtrack_cooling
                     thermal.roll_surface(self.thermal, s.tyres[i], surf[i], abs(s.speed) * dt)
                 thermal.update(self.thermal, s.tyres[i], p_slide[i], loads[i], s.speed,
-                               env.air_temp_c, env.track_temp_c, dt, wet)
+                               env.air_temp_c, env.track_temp_c, dt, wet, rim[i])
         if bk.thermal:
             h = bk.h_base + bk.h_per_ms * s.speed
             for i in range(4):
                 tt = s.brake_temp[i]
-                s.brake_temp[i] = tt + dt * (bk.heat_share * p_brake[i] - h * (tt - env.air_temp_c)) / bk.heat_capacity
+                s.brake_temp[i] = tt + dt * (bk.heat_share * p_brake[i] - h * (tt - env.air_temp_c) - rim[i]) \
+                    / bk.heat_capacity
 
     # ---- one fixed step --------------------------------------------------
     def step(self, inp, dt: float, row: bool = True) -> dict | None:

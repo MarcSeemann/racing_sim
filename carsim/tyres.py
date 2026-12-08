@@ -62,12 +62,13 @@ class TyreParams:
     longitudinal: TyreCurve = field(default_factory=lambda: TyreCurve(mu0=1.75, peak_slip=0.11, C=1.65, E=0.10))  # [EST] (f1_2025 sets the calibrated mu0, docs/calibration/2025.md)
     # peak_slip checked (notebooks/LOG.md "Physics check" (Dec 2026)): F1 tyres are said to peak at ~3 deg (P. Wright, Formula 1 Technology, SAE 2001,
     # as cited by https://en.wikipedia.org/wiki/Tire_load_sensitivity; not verified in the book); a 1990s racing tyre
-    # peaked at 5.6-6.7 deg (Milliken & Milliken, Race Car Vehicle Dynamics, same table). 7 deg is high: open question.
+    # peaked at 5.6-6.7 deg (Milliken & Milliken, Race Car Vehicle Dynamics, same table). The 2025 car uses 5 deg
+    # (params.TYRE_2025); this generic default stays 7.
     lateral: TyreCurve = field(default_factory=lambda: TyreCurve(mu0=1.70, peak_slip=math.radians(7.0), C=1.45, E=0.20))  # [EST] (f1_2025: calibrated mu0)
     nominal_load: float = 4000.0  # N per tyre  [EST]
     # load_sensitivity checked (notebooks/LOG.md "Physics check" (Dec 2026)): published peak force ~ load^0.7-0.9, i.e. grip down 7-19 % per doubling of
     # load (Wikipedia, Tire load sensitivity); Milliken's racing tyre: 1.10 -> 0.97 from 4 to 8 kN (-12 %). The
-    # calibrated -0.25 of f1_2025 (-25 % per doubling) is stronger than both: open question (figure 08).
+    # 2025 car now uses -0.15, fitted to the real pole laps' speed traces (params.TYRE_2025, Dec 2026).
     load_sensitivity: float = -0.08  # d(mu)/mu per unit (Fz - Fz0)/Fz0  [EST] (f1_2025: calibrated)
     grip_scale: float = 1.0  # multiplier for track/weather/temperature effects (later phases)  [DESIGN]
 

@@ -7,7 +7,7 @@ Each tyre has two thermal masses: the surface (tread skin) and the core
   * carcass flexing: proportional to load * speed, heats the core
   * surface -> core conduction
   * surface -> air convection (grows with speed) and surface -> track conduction
-  * core -> rim/air
+  * core -> rim/air, and brake heat into the core through the rim (Brakes.rim_conductance)
 
 Grip factor = temperature window x pressure window x wear. Wear grows with
 sliding energy and accelerates when the tread runs hot. Past the wear "cliff"
@@ -79,6 +79,13 @@ class ThermalParams:
     cliff_loss: float = 1.2  # extra grip loss per unit wear past the cliff  [EST]
 
     blanket_temp: float = 70.0  # deg C at the start of a stint  [RULE] slicks may be heated to at most 70 C, tread and sidewall, checked with a heat gun (The Race, 2025: https://www.the-race.com/formula-1/f1-teams-warned-over-tyre-temperature-tricks-after-two-breach-limit)
+    # Tyres at the end of an out-lap from the blankets (surface, core; deg C): where a qualifying lap starts.
+    # [FIT] the scripted LapDriver at 90 % of the grip limit, 40 kg fuel, 25 C air, one lap from the pit exit
+    # (80 km/h) on f1:austin, bahrain, monza, silverstone and suzuka: fronts 74-83 / 91-98, rears 90-101 /
+    # 99-110 (notebooks/LOG.md, "Physics check, part 2"). The core ends hotter than the tread: the brakes heat
+    # it through the rim, and the tread cools on the last straight.
+    outlap_front: tuple = (80.0, 95.0)
+    outlap_rear: tuple = (95.0, 105.0)
 
 
 @dataclass
@@ -92,6 +99,11 @@ class TyreThermalState:
     @classmethod
     def from_blankets(cls, tp: ThermalParams):
         return cls(tp.blanket_temp, tp.blanket_temp)
+
+    @classmethod
+    def after_outlap(cls, tp: ThermalParams, front: bool):
+        """Tyre at the line after an out-lap (ThermalParams.outlap_front / outlap_rear)."""
+        return cls(*(tp.outlap_front if front else tp.outlap_rear))
 
 
 def pressure(tp: ThermalParams, st: TyreThermalState) -> float:
@@ -123,8 +135,9 @@ def roll_surface(tp: ThermalParams, st: TyreThermalState, surface: str, ds: floa
 
 
 def update(tp: ThermalParams, st: TyreThermalState, p_slide: float, fz: float, v: float,
-           t_air: float, t_track: float, dt: float, extra_cooling: float = 0.0):
-    """Advance one tyre's temperatures and wear by dt. extra_cooling (W/K) = e.g. water on track."""
+           t_air: float, t_track: float, dt: float, extra_cooling: float = 0.0, core_heat: float = 0.0):
+    """Advance one tyre's temperatures and wear by dt. extra_cooling (W/K) = e.g. water on track;
+    core_heat (W) = heat into the core from outside the tyre (the brake, through the rim)."""
     st.p_slide = p_slide
     q_slide = tp.slide_heat_share * p_slide
     q_flex = tp.flex_coeff * fz * abs(v)
@@ -133,6 +146,6 @@ def update(tp: ThermalParams, st: TyreThermalState, p_slide: float, fz: float, v
     q_track = tp.k_track * (st.t_surface - t_track) + extra_cooling * (st.t_surface - min(t_air, t_track))
     q_core_out = tp.k_core_out * (st.t_core - t_air)
     st.t_surface += dt * (q_slide - q_sc - q_air - q_track) / tp.c_surface
-    st.t_core += dt * (q_flex + q_sc - q_core_out) / tp.c_core
+    st.t_core += dt * (q_flex + q_sc - q_core_out + core_heat) / tp.c_core
     hot = math.exp((st.t_surface - tp.t_opt) / tp.wear_temp_scale)
     st.wear = min(st.wear + dt * tp.wear_rate * p_slide * hot, 1.0)
