@@ -90,3 +90,18 @@ def test_laps_from_the_line_start_on_tyres_warmed_by_an_out_lap():
     fl, _, rl, _ = make_car(tr, EpisodeConfig(track="random:0")).state.tyres
     assert 70.0 < fl.t_surface < rl.t_surface and fl.t_core > 70.0
     assert all(t.t_surface == 70.0 for t in make_car(tr, EpisodeConfig(track="random:0", compound="wet")).state.tyres)
+
+
+@pytest.mark.parametrize("name", ["power:6", "mixed:10", "street:2"])
+def test_training_guide_line_stays_on_the_tarmac_abeam_of_each_sample(name):
+    """The guide's coarse line (step 16, 1.5 m margin) gives an offset per centreline sample: each line point must lie
+    on that sample's normal, and inside the track. Before the fix the points slid metres along the track in corners
+    and the coarse spline cut hairpins 4-6 m beyond its bound: the trained drivers went off at every lap."""
+    from carsim.learn import RUBBER_LINE_STEP
+    tr = get_track(name)
+    line, n = cached_racing_line(tr, step=RUBBER_LINE_STEP)
+    h = np.asarray(tr.heading)
+    along = (line.x - tr.x) * np.cos(h) + (line.y - tr.y) * np.sin(h)
+    side = (line.y - tr.y) * np.cos(h) - (line.x - tr.x) * np.sin(h)
+    assert np.abs(along).max() < 0.05
+    assert np.all(side <= tr.width_left + 0.1) and np.all(side >= -tr.width_right - 0.1)

@@ -24,10 +24,15 @@ from .track import Track
 # The 3D server turns it on, so a circuit's line is solved once (minutes on a 5-km circuit) and then
 # loaded at every start. The key hashes the track's geometry, so a changed track is solved afresh.
 _DISK_CACHE: Path | None = None
-_CACHE_VERSION = 2  # bump when _solve changes
+_CACHE_VERSION = 3  # bump when _solve changes
 LINE_PASSES = 3  # solves about the centreline, then about the previous solution twice  [DESIGN]
 ADMM_RHO, ADMM_TOL, ADMM_MAX_ITER = 1.0, 1e-4, 20000  # solver settings (m)  [DESIGN]
 NEAREST_WINDOW = 80  # centreline samples searched either side when projecting a line point  [DESIGN]
+# Spacing of the re-linearised passes: the line hugs the inside of a hairpin on a ~6 m radius, and with the coarse
+# step (16 m in training) between points it cut straight across, 4-6 m beyond its bound (power:6, mixed:10).
+# At 2.5 m the chord leaves the arc by ~0.1 m.  [DESIGN]
+RESAMPLE_M = 2.5
+ABEAM_NEWTON_STEPS = 6  # [DESIGN] converges to <1 cm in 3-4 steps (see _line_points)
 
 
 def use_disk_cache(path) -> None:
@@ -122,10 +127,10 @@ def _solve_lsq(track: Track, margin: float, step: int, passes: int = LINE_PASSES
     m = max(n_s // step, 8)
     j = np.arange(m) * n_s / m  # evenly spaced samples all the way round (an odd gap at the line would kink it)
     px, py = track.x[j.astype(int)], track.y[j.astype(int)]
-    rows = np.repeat(np.arange(2 * m), 3)
     for k in range(passes):
-        if k:  # resample the previous solution evenly along its own length
+        if k:  # resample the previous solution evenly along its own length, at most RESAMPLE_M apart
             sx, sy, u = _closed_spline(px, py)
+            m = max(m, int(np.ceil(u[-1] / RESAMPLE_M)))
             u_new = np.arange(m) * u[-1] / m
             j = np.interp(u_new, u[:-1], j)
             px, py = sx(u_new), sy(u_new)
@@ -151,6 +156,7 @@ def _solve_lsq(track: Track, margin: float, step: int, passes: int = LINE_PASSES
         cols = np.stack([(i - 1) % m, i, (i + 1) % m], axis=1)
         w = np.array([1.0, -2.0, 1.0])
         vals = np.concatenate([(w * nx[cols]), (w * ny[cols])], axis=1).reshape(m, 2, 3)
+        rows = np.repeat(np.arange(2 * m), 3)
         A = csr_matrix((vals.reshape(-1), (rows, np.repeat(cols, 2, axis=0).reshape(-1))), shape=(2 * m, m))
         b = -np.stack([np.roll(px, 1) - 2 * px + np.roll(px, -1), np.roll(py, 1) - 2 * py + np.roll(py, -1)],
                       axis=1).reshape(-1)
@@ -164,8 +170,8 @@ def _line_points(track: Track, margin: float, step: int):
 
     The line is a periodic cubic spline through the solved coarse points (chord-length parameter), not
     "centreline + interpolated offset": the latter kept every few-metre wiggle of the surveyed centreline (and, with
-    linear interpolation, a kink at each coarse point). Centreline sample i takes the spline point whose parameter
-    is interpolated between the coarse points' centreline indices. Also returns the line's curvature, taken from the
+    linear interpolation, a kink at each coarse point). Centreline sample i takes the spline point on its normal
+    (abeam of it), found from a first guess interpolated between the coarse points' centreline indices. Also returns the line's curvature, taken from the
     spline's derivatives: that parameter map is piecewise linear, so the spacing of the dense points jumps at each
     coarse point (0.42 -> 0.90 m in a mixed:6 corner), and finite differences turned each jump into a curvature
     spike of up to 1.4x (a false slow point for the lap model)."""
@@ -178,10 +184,20 @@ def _line_points(track: Track, margin: float, step: int):
     i = np.arange(n_s, dtype=float)
     i = np.where(i < jj[0], i + n_s, i)  # samples before the first point belong to the lap's end
     ui = np.interp(i, jj, u)
+    # That interpolated parameter can sit metres along the track from sample i in corners (the coarse points are not
+    # evenly spread over the centreline there), and everything indexed per sample (the guide's offset, speed and
+    # curvature) would then describe the wrong place: 4-6 m "beyond the edge" in tight corners at step 16. So move
+    # each point onto sample i's normal: Newton steps on (S(u) - c_i) . t_i = 0.
+    cx, cy = np.asarray(track.x, float), np.asarray(track.y, float)
+    tx, ty = np.cos(track.heading), np.sin(track.heading)
+    for _ in range(ABEAM_NEWTON_STEPS):
+        f = (sx(ui) - cx) * tx + (sy(ui) - cy) * ty
+        df = sx(ui, 1) * tx + sy(ui, 1) * ty
+        ui = ui - np.clip(f / np.where(np.abs(df) > 0.1, df, 0.1), -20.0, 20.0)
     x, y = sx(ui), sy(ui)
     x1, y1, x2, y2 = sx(ui, 1), sy(ui, 1), sx(ui, 2), sy(ui, 2)
     k = (x1 * y2 - y1 * x2) / np.maximum(np.hypot(x1, y1), 1e-9) ** 3
-    n = (y - track.y) * np.cos(track.heading) - (x - track.x) * np.sin(track.heading)
+    n = (y - cy) * tx - (x - cx) * ty
     lo, hi = -(track.width_right - margin), track.width_left - margin
     return x, y, np.clip(n, np.minimum(lo, hi), np.maximum(lo, hi)), k
 
