@@ -775,6 +775,19 @@ def episode_fitness(cfg: EpisodeConfig, info: dict, lap_length: float) -> float:
 
 
 # ---- evolution strategies --------------------------------------------------------------------
+# The harder validation set (train --validation hard; off by default, so runs stay comparable with older ones). The
+# standard set is saturated: drivers at 90-92 % corner pace finish all 36 laps cleanly in 80-88 % of generations, so
+# it no longer tells drivers apart. Picked from a 48-circuit pool (random/power/mixed/street seeds 2-15, never
+# trained on: training seeds are >= 1000) driven by 12 drivers of six runs (best and end of run): circuits that
+# 1-7 of the 12 fail (a lap with a crash or a track-limits violation), plus power:10 (9 of 12 fail, but the two best
+# runs mostly finish it: headroom at the top, where the others are all clean); not power:7 (all 12 fail). No random
+# circuit: at most one driver fails any of them. Same size as the standard set (12 circuits x 3 laps). Picked on the
+# Dec 2026 physics; re-check on new physics. Data: notebooks/cache/validation_2026-12-04/pool.csv, make_figure.py;
+# notebooks/LOG.md "Harder validation set", Dec 2026.  [DESIGN]
+HARD_VALIDATION = ("power:2", "power:6", "power:8", "power:9", "power:10", "power:11", "mixed:6", "mixed:10",
+                   "mixed:14", "street:2", "street:4", "street:11")
+
+
 @dataclass
 class TrainConfig:
     track: str = "short"
@@ -1502,6 +1515,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="how the best driver is picked: score (sum of test fitness, lap-time bonus included), "
                         "laps (laps covered first, speed only as a tie-break) or pace (laps + 0.5 lap per %% of "
                         "the lap model's pace)")
+    t.add_argument("--validation", choices=["standard", "hard"], default="standard",
+                   help="held-out circuits that pick the best driver: standard (one or more of each kind the run "
+                        "practises on) or hard (HARD_VALIDATION: 12 circuits that drivers at 88-92 %% pace still fail)")
     t.add_argument("--practice-tracks",
                    help="with --track random: named circuits (e.g. monza) practised every generation alongside "
                         "the new ones, and tested from the line to pick the best driver")
@@ -1591,6 +1607,8 @@ def _cmd_train(a, ap):
         ap.error(CALENDAR_HELD_OUT)
     if practice and a.track != "random":
         ap.error("--practice-tracks needs --track random")
+    if a.validation != "standard" and a.track != "random":
+        ap.error("--validation needs --track random (named training circuits are tested on themselves)")
     _check_tracks(ap, (*tracks, *practice), trained=True)
     if a.power_share + a.mixed_share + a.street_share > 1.0:
         ap.error("--power-share + --mixed-share + --street-share must not exceed 1")
@@ -1602,6 +1620,8 @@ def _cmd_train(a, ap):
     validation = TrainConfig.validation + (("power:0", "power:1") if a.power_share > 0 else ()) \
         + (("mixed:0", "mixed:1", "mixed:2") if a.mixed_share > 0 else ()) \
         + (("street:0", "street:1") if a.street_share > 0 else ())
+    if a.validation == "hard":
+        validation = HARD_VALIDATION
     cfg = TrainConfig(track=tracks[0] if tracks else a.track, tracks=tracks, population=a.population, seed=a.seed,
                       laps=a.laps, starts=a.starts, test_track=a.test_track, episode=ep, name=a.name,
                       power_share=a.power_share, mixed_share=a.mixed_share, street_share=a.street_share,
